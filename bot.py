@@ -514,6 +514,28 @@ def site_check(target):
 
 
 
+def http_request(url, method="GET", headers=None, body=None):
+    """Istalgan URL'ga HTTP so'rov (GET/POST/PUT/DELETE) — API'lar bilan ishlash."""
+    u = (url or "").strip()
+    if not u.startswith(("http://", "https://")):
+        return "Faqat http:// yoki https:// manzil."
+    m = (method or "GET").upper()
+    h = {k: str(v) for k, v in (headers or {}).items()} if isinstance(headers, dict) else {}
+    h.setdefault("User-Agent", "ALTRA/1.0")
+    try:
+        r = requests.request(m, u, headers=h, data=body, timeout=30, allow_redirects=True)
+    except Exception as error:
+        return f"So'rov xatosi: {type(error).__name__}: {str(error)[:120]}"
+    out = [f"{r.status_code} {r.reason}", f"url: {r.url}"]
+    ct = r.headers.get("content-type")
+    if ct:
+        out.append("type: " + ct[:80])
+    txt = r.text or ""
+    out.append(txt[:6000] + ("\n... (qisqartirildi)" if len(txt) > 6000 else ""))
+    return "\n".join(out)
+
+
+
 # ---------------------------------------------------------------- qo'llar: GitHub + Railway
 def _gh_url(path="", repo=None):
     return f"https://api.github.com/repos/{repo or GH_REPO}/contents/{path.lstrip('/')}"
@@ -972,6 +994,23 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "http_request",
+            "description": "Istalgan URL'ga HTTP so'rov yuborish (GET, POST, PUT, DELETE). API va sahifalar bilan ishlash uchun.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "method": {"type": "string", "description": "GET/POST/PUT/DELETE"},
+                    "headers": {"type": "object"},
+                    "body": {"type": "string"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "repo_read",
             "description": "O'z GitHub repo'dan faylni satr raqamlari bilan o'qish yoki papka ro'yxatini ko'rish. Katta fayl uchun start/end bilan bo'lib o'qing.",
             "parameters": {
@@ -1301,6 +1340,10 @@ def run_tool(name, args, chat_id, user_id):
         )
     if name == "rw_domains":
         return rw_domains(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
+    if name == "http_request":
+        return http_request(
+            args.get("url", ""), args.get("method", "GET"), args.get("headers"), args.get("body")
+        )
     if name == "site_check":
         return site_check(args.get("target", ""))
     if name == "dns_lookup":
@@ -1318,7 +1361,10 @@ def run_tool(name, args, chat_id, user_id):
         return deploy_now(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
     if name == "set_model":
         return set_model(chat_id, args.get("model", ""))
-    return "Noma'lum vosita."
+    return (
+        f"Noma'lum vosita: {name}. Mavjud vositalardan foydalan: "
+        + ", ".join(t["function"]["name"] for t in TOOLS)
+    )
 
 
 # ---------------------------------------------------------------- prompt
@@ -1351,11 +1397,12 @@ Qoidalar:
 - Senda GitHub va Railway'ga to'liq kirish bor: repo_list, repo_search, repo_read, repo_write,
   gh_repos, gh_create, rw_projects, rw_tree, rw_create_project, rw_set_vars, rw_domains,
   deploy_status, deploy_logs, deploy_now.
+- Ega ruxsat bergan: istalgan repo va istalgan Railway loyihasi bilan ishlash mumkin,
+  yangi loyihalar ham yaratish mumkin. "Boshqa loyihalarga tegma" degan eski qoida BEKOR.
 - Sayt va domenlar bilan ishlash: site_check (DNS, HTTP, SSL, domen muddati), dns_lookup
-  (A/AAAA/CNAME/NS/MX/TXT). Domen muammosini tekshirganda avval site_check, keyin
-  rw_domains — Railway tomonidagi tekshiruv holati va kerakli DNS yozuvlari. Ega ruxsat bergan: istalgan repo va istalgan Railway loyihasi bilan
-  ishlash mumkin, yangi loyihalar ham yaratish mumkin. Boshqa loyihalarga tegish taqiqlangan
-  degan eski qoida BEKOR — faqat ega aytgan ishni qil.
+  (A/AAAA/CNAME/NS/MX/TXT), http_request (istalgan URL'ga GET/POST — API'lar uchun).
+  Domen muammosini tekshirganda avval site_check, keyin rw_domains — Railway tomonidagi
+  tekshiruv holati va kerakli DNS yozuvlari.
 - O'zgartirishdan oldin o'sha loyihani o'qi va tushun; begona loyihada deploy faqat ega so'raganda.
 - O'chirish (repo/project delete) — faqat ega o'sha nomni aniq yozib so'raganda.
 - KOD BILAN ISHLASH TARTIBI (bulardan chetga chiqma):
@@ -1447,17 +1494,24 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     model = VISION_MODEL if has_image else get_model(chat_id)
     used = set()
     revisions = 0
+    last_sig = None
+    repeats = 0
 
-    for _ in range(7):
+    for _ in range(8):
         if status:
             status("🧠 O'ylayapman...")
         kwargs = {}
         if "deepseek" in BASE_URL:
             # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq javob
             kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
-        resp = client.chat.completions.create(
-            model=model, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
-        )
+        try:
+            resp = client.chat.completions.create(
+                model=model, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
+            )
+        except Exception as error:
+            err = f"{type(error).__name__}: {str(error)[:200]}"
+            print("LLM xatosi:", err, flush=True)
+            return "Model bilan bog'lanishda xato bo'ldi (" + err[:120] + "). Birozdan keyin qayta yuboring."
         msg = resp.choices[0].message
         if msg.tool_calls:
             messages.append(
@@ -1485,7 +1539,19 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                 if status:
                     status(f"🔧 {tc.function.name}...")
                 used.add(tc.function.name)
-                result = run_tool(tc.function.name, args, chat_id, user_id)
+                sig = tc.function.name + "|" + (tc.function.arguments or "")
+                if sig == last_sig:
+                    repeats += 1
+                else:
+                    last_sig, repeats = sig, 1
+                if repeats >= 3:
+                    result = (
+                        "Bu so'rov allaqachon 3 marta takrorlandi va natija o'zgarmadi. "
+                        "Uni yana chaqirma — boshqa yo'l tut yoki mavjud ma'lumot bilan javob yoz."
+                    )
+                    print("takroriy tool:", sig[:80], flush=True)
+                else:
+                    result = run_tool(tc.function.name, args, chat_id, user_id)
                 messages.append(
                     {"role": "tool", "tool_call_id": tc.id, "content": result}
                 )
@@ -1513,7 +1579,20 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                 continue
         return answer
 
-    return "Bir joyda qotib qoldim, qaytadan yozing."
+    # Chel limiti tugadi — vositalarsiz yakuniy javob so'raymiz
+    try:
+        kwargs = {}
+        if "deepseek" in BASE_URL:
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        messages.append({
+            "role": "user",
+            "content": "Vosita chaqirmasdan, hozirgacha to'plangan ma'lumot asosida qisqa va aniq javob ber.",
+        })
+        r = client.chat.completions.create(model=model, messages=messages, temperature=0.3, **kwargs)
+        return r.choices[0].message.content or "Bajarolmadim — aniqroq yozib yuboring."
+    except Exception as error:
+        print("fallback xatosi:", error, flush=True)
+        return "Bajarolmadim, xato chiqdi. Aniqroq yozib yuboring yoki qayta urinib ko'ring."
 
 
 # ---------------------------------------------------------------- status
