@@ -405,6 +405,115 @@ def tool_fetch_url(url):
         return f"Ochilmadi: {error}"
 
 
+# ---------------------------------------------------------------- saytlar va domenlar
+def _doh(name, rtype):
+    """Cloudflare DoH orqali DNS javobi."""
+    try:
+        r = requests.get(
+            "https://cloudflare-dns.com/dns-query",
+            params={"name": name, "type": rtype},
+            headers={"accept": "application/dns-json"},
+            timeout=15,
+        )
+        ans = r.json().get("Answer", [])
+        return [a.get("data", "") for a in ans]
+    except Exception:
+        return []
+
+
+def dns_lookup(domain, rtype="A"):
+    """Domenning DNS yozuvlari: A, AAAA, CNAME, NS, MX, TXT."""
+    d = (domain or "").strip().lower()
+    d = re.sub(r"^https?://", "", d).split("/")[0].split(":")[0]
+    if not d:
+        return "Domen bo'sh."
+    t = (rtype or "A").upper()
+    vals = _doh(d, t)
+    if not vals:
+        return f"{d} {t}: yozuv topilmadi."
+    return f"{d} {t}:\n" + "\n".join(f"  {v}" for v in vals[:10])
+
+
+def _site_title(html):
+    m = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    return re.sub(r"\s+", " ", unescape(m.group(1))).strip()[:120] if m else ""
+
+
+def _tls_expiry(host, port=443):
+    import socket
+    import ssl
+    from datetime import datetime as _dt
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((host, port), timeout=10) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ss:
+                cert = ss.getpeercert()
+        exp = _dt.strptime(cert["notAfter"], "%b %d %H:%M:%S %Y %Z")
+        left = (exp - _dt.utcnow()).days
+        return f"SSL: {exp.date()} gacha ({left} kun)"
+    except Exception as error:
+        return f"SSL: aniqlanmadi ({type(error).__name__})"
+
+
+def site_check(target):
+    """Domen/sayt holati: DNS, HTTP javob, redirect, sarlavha, SSL, RDAP muddati."""
+    t = (target or "").strip()
+    if not t:
+        return "Manzil bo'sh."
+    url = t if t.startswith(("http://", "https://")) else "https://" + t
+    host = re.sub(r"^https?://", "", url).split("/")[0].split(":")[0]
+    out = [f"Manzil: {host}"]
+
+    a = _doh(host, "A")
+    cname = _doh(host, "CNAME")
+    out.append("DNS A: " + (", ".join(a[:3]) if a else "yo'q"))
+    if cname:
+        out.append("DNS CNAME: " + ", ".join(cname[:3]))
+    if not a and not cname:
+        ns = _doh(host, "NS")
+        out.append("NS: " + (", ".join(ns[:4]) if ns else "yo'q — domen DNS'ga ulanmagan"))
+        return "\n".join(out)
+
+    try:
+        r = requests.get(
+            url,
+            timeout=25,
+            allow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; ALTRA/1.0)"},
+        )
+        chain = " -> ".join([h.headers.get("location", h.url)[:60] for h in r.history] + [r.url])
+        out.append(f"HTTP: {r.status_code} · {chain[:160]}")
+        srv = r.headers.get("server")
+        if srv:
+            out.append("Server: " + srv[:60])
+        title = _site_title(r.text[:60000])
+        if title:
+            out.append("Sarlavha: " + title)
+        elif not r.text.strip():
+            out.append("Sahifa bo'sh")
+    except Exception as error:
+        out.append(f"HTTP: ochilmadi ({type(error).__name__}: {str(error)[:80]})")
+
+    out.append(_tls_expiry(host))
+
+    try:
+        rd = requests.get(f"https://rdap.org/domain/{host}", timeout=20)
+        if rd.status_code == 200:
+            j = rd.json()
+            events = {e.get("eventAction"): e.get("eventDate", "")[:10] for e in j.get("events", [])}
+            if events.get("expiration"):
+                out.append(f"Domen muddati: {events['expiration']} gacha")
+            if events.get("registration"):
+                out.append(f"Ro'yxatga olingan: {events['registration']}")
+            if j.get("status"):
+                out.append("Status: " + ", ".join(j["status"][:4]))
+    except Exception:
+        pass
+
+    return "\n".join(out)
+
+
+
 # ---------------------------------------------------------------- qo'llar: GitHub + Railway
 def _gh_url(path="", repo=None):
     return f"https://api.github.com/repos/{repo or GH_REPO}/contents/{path.lstrip('/')}"
@@ -658,6 +767,41 @@ def _dep_ids(project_id, env_id, service_id):
     if not (eid and sid):
         return None, "env/service id kerak. rw_tree('" + pid + "') bilan ko'ring."
     return (pid, eid, sid), None
+
+
+def rw_domains(project_id=None, environment_id=None, service_id=None):
+    """Loyiha service'iga ulangan domenlar va ularning tekshiruv holati."""
+    if not RW_TOKEN:
+        return "Railway ulanmagan."
+    ids, err = _dep_ids(project_id, environment_id, service_id)
+    if err:
+        return err
+    pid, eid, sid = ids
+    j = _rw(
+        """query($s:String!,$e:String!){serviceInstance(serviceId:$s,environmentId:$e){domains{
+        customDomains{domain status{verified certificateStatus verificationDnsHost verificationToken
+        dnsRecords{hostlabel requiredValue recordType}}}
+        serviceDomains{domain}}}}""",
+        {"s": sid, "e": eid},
+    )
+    d = (((j.get("data") or {}).get("serviceInstance") or {}).get("domains") or {})
+    customs = d.get("customDomains") or []
+    builtin = d.get("serviceDomains") or []
+    if not customs and not builtin:
+        return f"Domen yo'q: {_rw_err(j)}"
+    out = []
+    for c in builtin:
+        out.append(f"railway: {c.get('domain')}")
+    for c in customs:
+        st = c.get("status") or {}
+        out.append(
+            f"custom: {c.get('domain')} · verified={st.get('verified')} · cert={st.get('certificateStatus')}"
+        )
+        for r in st.get("dnsRecords") or []:
+            out.append(f"  kerak: {r.get('recordType')} {r.get('hostlabel') or '@'} -> {r.get('requiredValue')}")
+        if st.get("verificationDnsHost"):
+            out.append(f"  TXT {st['verificationDnsHost']} = {st.get('verificationToken')}")
+    return "\n".join(out)
 
 
 def deploy_status(project_id=None, environment_id=None, service_id=None):
@@ -961,6 +1105,48 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "rw_domains",
+            "description": "Service'ga ulangan domenlar, Railway tekshiruv holati va kerakli DNS yozuvlari.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "environment_id": {"type": "string"},
+                    "service_id": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "site_check",
+            "description": "Sayt/domen holati: DNS A/CNAME, HTTP kod, redirect, sarlavha, SSL muddati, domen RDAP muddati.",
+            "parameters": {
+                "type": "object",
+                "properties": {"target": {"type": "string", "description": "domen yoki URL"}},
+                "required": ["target"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "dns_lookup",
+            "description": "Domenning DNS yozuvlari (A, AAAA, CNAME, NS, MX, TXT).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "domain": {"type": "string"},
+                    "rtype": {"type": "string"},
+                },
+                "required": ["domain"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "deploy_status",
             "description": "Railway loyihasidagi oxirgi deploy holati (id'lar bo'sh — o'z loyihang).",
             "parameters": {
@@ -1113,6 +1299,12 @@ def run_tool(name, args, chat_id, user_id):
             bool(args.get("replace_all")),
             args.get("repo"),
         )
+    if name == "rw_domains":
+        return rw_domains(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
+    if name == "site_check":
+        return site_check(args.get("target", ""))
+    if name == "dns_lookup":
+        return dns_lookup(args.get("domain", ""), args.get("rtype", "A"))
     if name == "deploy_status":
         return deploy_status(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
     if name == "deploy_logs":
@@ -1157,8 +1349,11 @@ Qoidalar:
 - Javob 3-6 jumla; uzun ro'yxat faqat hisobot/cheklist so'ralganda.
 - Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma.
 - Senda GitHub va Railway'ga to'liq kirish bor: repo_list, repo_search, repo_read, repo_write,
-  gh_repos, gh_create, rw_projects, rw_tree, rw_create_project, rw_set_vars, deploy_status,
-  deploy_logs, deploy_now. Ega ruxsat bergan: istalgan repo va istalgan Railway loyihasi bilan
+  gh_repos, gh_create, rw_projects, rw_tree, rw_create_project, rw_set_vars, rw_domains,
+  deploy_status, deploy_logs, deploy_now.
+- Sayt va domenlar bilan ishlash: site_check (DNS, HTTP, SSL, domen muddati), dns_lookup
+  (A/AAAA/CNAME/NS/MX/TXT). Domen muammosini tekshirganda avval site_check, keyin
+  rw_domains — Railway tomonidagi tekshiruv holati va kerakli DNS yozuvlari. Ega ruxsat bergan: istalgan repo va istalgan Railway loyihasi bilan
   ishlash mumkin, yangi loyihalar ham yaratish mumkin. Boshqa loyihalarga tegish taqiqlangan
   degan eski qoida BEKOR — faqat ega aytgan ishni qil.
 - O'zgartirishdan oldin o'sha loyihani o'qi va tushun; begona loyihada deploy faqat ega so'raganda.
