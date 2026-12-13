@@ -29,6 +29,7 @@ BASE_URL = os.getenv("BASE_URL", "").strip()  # masalan https://api.deepseek.com
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 TZ = timezone(timedelta(hours=5))  # Asia/Tashkent
 DB_PATH = os.getenv("DB_PATH", "agent.db")
+MEM_DIR = Path(os.getenv("MEM_DIR", "memory"))
 HISTORY_LIMIT = 14
 
 if not BOT_TOKEN or not OPENAI_API_KEY or not OWNER_ID:
@@ -88,15 +89,8 @@ SEED_FACTS = [
 def seed_facts():
     """Birinchi ishga tushishda ish kontekstini xotiraga yozadi (mavjudini bosmaydi)."""
     for key, value in SEED_FACTS:
-        with db() as conn:
-            row = conn.execute(
-                "SELECT id FROM facts WHERE user_id=? AND key=?", (OWNER_ID, key)
-            ).fetchone()
-            if not row:
-                conn.execute(
-                    "INSERT INTO facts(user_id, key, value, updated_at) VALUES (?,?,?,?)",
-                    (OWNER_ID, key, value, datetime.now(TZ).isoformat(timespec="seconds")),
-                )
+        if not (REC_DIR / f"{slugify(key)}.md").exists():
+            remember_fact(key, value)
 
 
 def add_history(chat_id, role, content):
@@ -116,42 +110,113 @@ def recent_history(chat_id, limit=HISTORY_LIMIT):
     return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
 
 
-def save_fact(user_id, key, value):
-    with db() as conn:
-        row = conn.execute(
-            "SELECT id FROM facts WHERE user_id=? AND key=?", (user_id, key)
-        ).fetchone()
-        if row:
-            conn.execute(
-                "UPDATE facts SET value=?, updated_at=? WHERE id=?",
-                (value, datetime.now(TZ).isoformat(timespec="seconds"), row["id"]),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO facts(user_id, key, value, updated_at) VALUES (?,?,?,?)",
-                (user_id, key, value, datetime.now(TZ).isoformat(timespec="seconds")),
-            )
+# ---------------------------------------------------------------- memory (fayl + indeks)
+REC_DIR = MEM_DIR / "records"
+INDEX = MEM_DIR / "INDEX.md"
+INDEX_MAX_LINES = 60
+INDEX_MAX_CHARS = 2500
 
 
-def facts_text(user_id):
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT key, value FROM facts WHERE user_id=? ORDER BY updated_at DESC LIMIT 60",
-            (user_id,),
-        ).fetchall()
+def mem_init():
+    REC_DIR.mkdir(parents=True, exist_ok=True)
+    if not INDEX.exists():
+        INDEX.write_text("# Xotira indeksi\n\n", encoding="utf-8")
+
+
+def slugify(text):
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower().replace("'", "")).strip("-")
+    return (s or "fakt")[:48]
+
+
+def remember_fact(key, value):
+    """Doimiy faktni alohida faylga yozadi va indeksga qator qo'shadi."""
+    mem_init()
+    slug = slugify(key)
+    path = REC_DIR / f"{slug}.md"
+    now = datetime.now(TZ).strftime("%Y-%m-%d")
+    path.write_text(
+        f"---\nname: {key}\ndescription: {value[:100]}\nupdated_at: {now}\n---\n\n{value}\n",
+        encoding="utf-8",
+    )
+    line = f"- [{key}](records/{slug}.md) — {value[:70]}"
+    lines = INDEX.read_text(encoding="utf-8").splitlines()
+    marker = f"(records/{slug}.md)"
+    lines = [line if marker in old else old for old in lines]
+    if not any(marker in row for row in lines):
+        lines.append(line)
+    INDEX.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def index_text():
+    mem_init()
+    rows = [r for r in INDEX.read_text(encoding="utf-8").splitlines() if r.strip().startswith("- ")]
     if not rows:
         return "Xotira hozircha bo'sh."
-    return "\n".join(f"- {r['key']}: {r['value']}" for r in rows)
+    text, out = "", []
+    for row in rows[-INDEX_MAX_LINES:]:
+        if len(text) + len(row) > INDEX_MAX_CHARS:
+            break
+        out.append(row)
+        text += row
+    return "\n".join(out)
 
 
-def search_facts(user_id, query):
+def _records():
+    mem_init()
+    return sorted(REC_DIR.glob("*.md"))
+
+
+def search_mem(query, limit=5):
+    words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+    if not words:
+        return []
+    scored = []
+    for path in _records():
+        body = path.read_text(encoding="utf-8")
+        low = body.lower()
+        score = sum(low.count(w) for w in words)
+        if score:
+            scored.append((score, path, body))
+    scored.sort(key=lambda x: -x[0])
+    return scored[:limit]
+
+
+def search_facts(query):
+    hits = search_mem(query)
+    if not hits:
+        return "Topilmadi."
+    out = []
+    for _, path, body in hits:
+        name = path.stem
+        for row in body.splitlines():
+            if row.startswith("name: "):
+                name = row[6:]
+                break
+        body = body.split("---", 2)[-1].strip()
+        out.append(f"- {name}: {body[:500]}")
+    return "\n".join(out)
+
+
+def relevant_memories(user_text, limit=3, chars=400):
+    hits = search_mem(user_text, limit)
+    if not hits:
+        return ""
+    blocks = []
+    for _, path, body in hits:
+        body = body.split("---", 2)[-1].strip()
+        blocks.append(body[:chars])
+    return "\n\n".join(blocks)
+
+
+def migrate_facts():
+    """Eski SQLite faktlarini fayl xotirasiga ko'chiradi (bir marta)."""
     with db() as conn:
         rows = conn.execute(
-            "SELECT key, value FROM facts WHERE user_id=? AND (key LIKE ? OR value LIKE ?)"
-            " ORDER BY updated_at DESC LIMIT 20",
-            (user_id, f"%{query}%", f"%{query}%"),
+            "SELECT key, value FROM facts WHERE user_id=?", (OWNER_ID,)
         ).fetchall()
-    return "\n".join(f"- {r['key']}: {r['value']}" for r in rows) or "Topilmadi."
+    for row in rows:
+        if not (REC_DIR / f"{slugify(row['key'])}.md").exists():
+            remember_fact(row["key"], row["value"])
 
 
 # ---------------------------------------------------------------- time
@@ -336,10 +401,10 @@ def run_tool(name, args, chat_id, user_id):
     if name == "fetch_url":
         return tool_fetch_url(args.get("url", ""))
     if name == "remember":
-        save_fact(user_id, args.get("key", "")[:80], args.get("value", "")[:800])
+        remember_fact(args.get("key", "")[:80], args.get("value", "")[:800])
         return "Yozildi."
     if name == "recall":
-        return search_facts(user_id, args.get("query", ""))
+        return search_facts(args.get("query", ""))
     if name == "set_reminder":
         due = parse_when(args.get("when", ""))
         if not due:
@@ -390,17 +455,21 @@ Qoidalar:
 - Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma."""
 
 
-def system_prompt(user_id):
+def system_prompt(user_id, user_text=""):
     now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M, %A")
-    return (
+    related = relevant_memories(user_text) if user_text else ""
+    prompt = (
         PERSONA
         + f"\n\nHozir: {now} (Asia/Tashkent).\n\n"
-        + "Xotira:\n" + facts_text(user_id)
+        + "Xotira indeksi:\n" + index_text()
     )
+    if related:
+        prompt += "\n\nShu savolga tegishli yozuvlar:\n" + related
+    return prompt
 
 
 def ask_ai(chat_id, user_id, user_text, content=None, status=None):
-    messages = [{"role": "system", "content": system_prompt(user_id)}]
+    messages = [{"role": "system", "content": system_prompt(user_id, user_text)}]
     messages += recent_history(chat_id)
     messages.append({"role": "user", "content": content or user_text})
 
@@ -517,11 +586,11 @@ def cmd_start(message):
     )
 
 
-@bot.message_handler(commands=["facts"])
+@bot.message_handler(commands=["facts", "memory"])
 def cmd_facts(message):
     if not is_owner(message):
         return
-    bot.reply_to(message, "Xotira:\n" + facts_text(message.from_user.id))
+    bot.reply_to(message, "Xotira:\n" + index_text())
 
 
 @bot.message_handler(commands=["reminders"])
@@ -634,7 +703,9 @@ def on_voice(message):
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
     init_db()
+    mem_init()
     seed_facts()
+    migrate_facts()
     threading.Thread(target=reminder_loop, daemon=True).start()
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}")
     while True:
