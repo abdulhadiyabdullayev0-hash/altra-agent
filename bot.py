@@ -403,8 +403,12 @@ def ask_ai(chat_id, user_id, user_text):
     messages.append({"role": "user", "content": user_text})
 
     for _ in range(4):
+        kwargs = {}
+        if "deepseek" in BASE_URL:
+            # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq javob
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         resp = client.chat.completions.create(
-            model=MODEL, messages=messages, tools=TOOLS, temperature=0.4
+            model=MODEL, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
         )
         msg = resp.choices[0].message
         if msg.tool_calls:
