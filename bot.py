@@ -34,6 +34,8 @@ OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 GH_TOKEN = os.getenv("ALTRA_GH_TOKEN", "")
 GH_REPO = os.getenv("ALTRA_GH_REPO", "abdulhadiyabdullayev0-hash/altra-agent")
 RW_TOKEN = os.getenv("ALTRA_RW_TOKEN", "")
+CF_TOKEN = os.getenv("ALTRA_CF_TOKEN", "")
+CF_API = "https://api.cloudflare.com/client/v4"
 RW_API = "https://backboard.railway.com/graphql/v2"
 RW_PROJECT = "6b48fa6f-0a6f-45b7-8f25-abf167e20b6e"
 RW_ENV = "9c5573f8-592c-47f6-97bf-7aaa0ce08e98"
@@ -536,6 +538,93 @@ def http_request(url, method="GET", headers=None, body=None):
 
 
 
+# ---------------------------------------------------------------- Cloudflare DNS
+def _cf(method, path, **kw):
+    if not CF_TOKEN:
+        return {"success": False, "errors": [{"message": "Cloudflare ulanmagan."}]}
+    r = requests.request(
+        method,
+        CF_API + path,
+        headers={"Authorization": f"Bearer {CF_TOKEN}", "Content-Type": "application/json"},
+        timeout=30,
+        **kw,
+    )
+    try:
+        return r.json()
+    except Exception:
+        return {"success": False, "errors": [{"message": r.text[:150]}]}
+
+
+def cf_zones():
+    j = _cf("GET", "/zones", params={"per_page": 50})
+    zones = j.get("result") or []
+    if not zones:
+        return "Zona topilmadi: " + str(j.get("errors"))[:150]
+    return "\n".join(f"{z['name']} — {z['id']}" for z in zones)
+
+
+def _cf_zone_id(zone):
+    j = _cf("GET", "/zones", params={"name": (zone or "").strip().lower()})
+    zones = j.get("result") or []
+    return zones[0]["id"] if zones else None
+
+
+def cf_dns_list(zone):
+    zid = _cf_zone_id(zone)
+    if not zid:
+        return f"Zona topilmadi: {zone}"
+    j = _cf("GET", f"/zones/{zid}/dns_records", params={"per_page": 100})
+    items = j.get("result") or []
+    if not items:
+        return f"{zone}: yozuv yo'q."
+    return "\n".join(
+        f"{x['type']} {x['name']} -> {x['content']}"
+        + (" [proxy]" if x.get("proxied") else "")
+        for x in items
+    )
+
+
+def cf_dns_set(zone, rtype, name, content, proxied=False):
+    """DNS yozuv qo'shish yoki mavjudini yangilash."""
+    zid = _cf_zone_id(zone)
+    if not zid:
+        return f"Zona topilmadi: {zone}"
+    rtype = (rtype or "A").upper()
+    nm = (name or "@").strip()
+    fqdn = zone if nm in ("@", zone) else (nm if nm.endswith(zone) else f"{nm}.{zone}")
+    payload = {"type": rtype, "name": fqdn, "content": content, "ttl": 1}
+    if rtype in ("A", "AAAA", "CNAME"):
+        payload["proxied"] = bool(proxied)
+    cur = _cf("GET", f"/zones/{zid}/dns_records", params={"type": rtype, "name": fqdn, "per_page": 10})
+    existing = cur.get("result") or []
+    if existing:
+        j = _cf("PATCH", f"/zones/{zid}/dns_records/{existing[0]['id']}", json=payload)
+        action = "yangilandi"
+    else:
+        j = _cf("POST", f"/zones/{zid}/dns_records", json=payload)
+        action = "qo'shildi"
+    if j.get("success"):
+        return f"{rtype} {fqdn} -> {content} {action}."
+    return "Xato: " + str(j.get("errors"))[:200]
+
+
+def cf_dns_delete(zone, name, rtype=None):
+    zid = _cf_zone_id(zone)
+    if not zid:
+        return f"Zona topilmadi: {zone}"
+    params = {"name": name, "per_page": 20}
+    if rtype:
+        params["type"] = rtype.upper()
+    cur = _cf("GET", f"/zones/{zid}/dns_records", params=params)
+    items = cur.get("result") or []
+    if not items:
+        return f"{name}: yozuv topilmadi."
+    for x in items:
+        _cf("DELETE", f"/zones/{zid}/dns_records/{x['id']}")
+    return f"{name}: {len(items)} yozuv o'chirildi."
+
+
+
 # ---------------------------------------------------------------- qo'llar: GitHub + Railway
 def _gh_url(path="", repo=None):
     return f"https://api.github.com/repos/{repo or GH_REPO}/contents/{path.lstrip('/')}"
@@ -1011,6 +1100,44 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "cf_zones",
+            "description": "Cloudflare'dagi domenlar (zonalar) ro'yxati.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cf_dns_list",
+            "description": "Cloudflare zonasidagi DNS yozuvlar ro'yxati.",
+            "parameters": {
+                "type": "object",
+                "properties": {"zone": {"type": "string", "description": "domen, masalan altronai.uz"}},
+                "required": ["zone"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cf_dns_set",
+            "description": "Cloudflare'da DNS yozuv qo'shish yoki yangilash (A, AAAA, CNAME, TXT, MX).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "zone": {"type": "string"},
+                    "type": {"type": "string"},
+                    "name": {"type": "string", "description": "@ — apex, www — subdomen"},
+                    "content": {"type": "string"},
+                    "proxied": {"type": "boolean"},
+                },
+                "required": ["zone", "type", "name", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "repo_read",
             "description": "O'z GitHub repo'dan faylni satr raqamlari bilan o'qish yoki papka ro'yxatini ko'rish. Katta fayl uchun start/end bilan bo'lib o'qing.",
             "parameters": {
@@ -1340,6 +1467,18 @@ def run_tool(name, args, chat_id, user_id):
         )
     if name == "rw_domains":
         return rw_domains(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
+    if name == "cf_zones":
+        return cf_zones()
+    if name == "cf_dns_list":
+        return cf_dns_list(args.get("zone", ""))
+    if name == "cf_dns_set":
+        return cf_dns_set(
+            args.get("zone", ""),
+            args.get("type", "A"),
+            args.get("name", "@"),
+            args.get("content", ""),
+            args.get("proxied", False),
+        )
     if name == "http_request":
         return http_request(
             args.get("url", ""), args.get("method", "GET"), args.get("headers"), args.get("body")
@@ -1400,7 +1539,8 @@ Qoidalar:
 - Ega ruxsat bergan: istalgan repo va istalgan Railway loyihasi bilan ishlash mumkin,
   yangi loyihalar ham yaratish mumkin. "Boshqa loyihalarga tegma" degan eski qoida BEKOR.
 - Sayt va domenlar bilan ishlash: site_check (DNS, HTTP, SSL, domen muddati), dns_lookup
-  (A/AAAA/CNAME/NS/MX/TXT), http_request (istalgan URL'ga GET/POST — API'lar uchun).
+  (A/AAAA/CNAME/NS/MX/TXT), http_request (istalgan URL'ga GET/POST — API'lar uchun),
+  Cloudflare DNS: cf_zones, cf_dns_list, cf_dns_set (yozuv qo'shish/yangilash).
   Domen muammosini tekshirganda avval site_check, keyin rw_domains — Railway tomonidagi
   tekshiruv holati va kerakli DNS yozuvlari.
 - O'zgartirishdan oldin o'sha loyihani o'qi va tushun; begona loyihada deploy faqat ega so'raganda.
