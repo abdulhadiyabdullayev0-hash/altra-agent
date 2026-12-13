@@ -1,0 +1,471 @@
+"""ALTRA — shaxsiy agent (v1).
+
+Bitta fayl: Telegram bot + OpenAI tool-calling + SQLite xotira + eslatmalar.
+Faqat egasiga javob beradi (OWNER_ID).
+"""
+
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from html import unescape
+from pathlib import Path
+
+import requests
+import telebot
+import telebot.types as types
+from openai import OpenAI
+
+# ---------------------------------------------------------------- config
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+MODEL = os.getenv("MODEL", "gpt-4o-mini")
+OWNER_ID = int(os.getenv("OWNER_ID", "0"))
+TZ = timezone(timedelta(hours=5))  # Asia/Tashkent
+DB_PATH = os.getenv("DB_PATH", "agent.db")
+HISTORY_LIMIT = 14
+
+if not BOT_TOKEN or not OPENAI_API_KEY or not OWNER_ID:
+    raise SystemExit("BOT_TOKEN, OPENAI_API_KEY, OWNER_ID kerak")
+
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
+client = OpenAI(api_key=OPENAI_API_KEY)
+DB = Path(DB_PATH)
+
+
+# ---------------------------------------------------------------- storage
+def db():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with db() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS facts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                ts TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                due_ts INTEGER NOT NULL,
+                sent INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+
+
+def add_history(chat_id, role, content):
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO history(chat_id, role, content, ts) VALUES (?,?,?,?)",
+            (chat_id, role, content, datetime.now(TZ).isoformat(timespec="seconds")),
+        )
+
+
+def recent_history(chat_id, limit=HISTORY_LIMIT):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT role, content FROM history WHERE chat_id=? ORDER BY id DESC LIMIT ?",
+            (chat_id, limit),
+        ).fetchall()
+    return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+
+def save_fact(user_id, key, value):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT id FROM facts WHERE user_id=? AND key=?", (user_id, key)
+        ).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE facts SET value=?, updated_at=? WHERE id=?",
+                (value, datetime.now(TZ).isoformat(timespec="seconds"), row["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO facts(user_id, key, value, updated_at) VALUES (?,?,?,?)",
+                (user_id, key, value, datetime.now(TZ).isoformat(timespec="seconds")),
+            )
+
+
+def facts_text(user_id):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT key, value FROM facts WHERE user_id=? ORDER BY updated_at DESC LIMIT 60",
+            (user_id,),
+        ).fetchall()
+    if not rows:
+        return "Xotira hozircha bo'sh."
+    return "\n".join(f"- {r['key']}: {r['value']}" for r in rows)
+
+
+def search_facts(user_id, query):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT key, value FROM facts WHERE user_id=? AND (key LIKE ? OR value LIKE ?)"
+            " ORDER BY updated_at DESC LIMIT 20",
+            (user_id, f"%{query}%", f"%{query}%"),
+        ).fetchall()
+    return "\n".join(f"- {r['key']}: {r['value']}" for r in rows) or "Topilmadi."
+
+
+# ---------------------------------------------------------------- time
+WHEN_RE = re.compile(r"(\d+)\s*(s|m|h|d|min|minut|soat|kun|sekund)", re.I)
+
+
+def parse_when(text):
+    """'10m', '2 soat', 'tomorrow 09:00', '09:30' -> unix ts (Toshkent)."""
+    now = datetime.now(TZ)
+    text = text.strip().lower()
+    if text in ("ertaga", "tomorrow"):
+        return int((now + timedelta(days=1)).replace(hour=9, minute=0).timestamp())
+    m = re.match(r"ertaga\s+(\d{1,2}):(\d{2})", text)
+    if m:
+        target = (now + timedelta(days=1)).replace(
+            hour=int(m.group(1)), minute=int(m.group(2)), second=0
+        )
+        return int(target.timestamp())
+    m = re.match(r"^(\d{1,2}):(\d{2})$", text)
+    if m:
+        target = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0)
+        if target <= now:
+            target += timedelta(days=1)
+        return int(target.timestamp())
+    m = WHEN_RE.search(text)
+    if m:
+        amount = int(m.group(1))
+        unit = m.group(2).lower()
+        seconds = {
+            "s": 1, "sekund": 1, "m": 60, "min": 60, "minut": 60,
+            "h": 3600, "soat": 3600, "d": 86400, "kun": 86400,
+        }[unit]
+        return int((now + timedelta(seconds=amount * seconds)).timestamp())
+    return None
+
+
+def add_reminder(chat_id, text, due_ts):
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO reminders(chat_id, text, due_ts, created_at) VALUES (?,?,?,?)",
+            (chat_id, text, due_ts, datetime.now(TZ).isoformat(timespec="seconds")),
+        )
+
+
+def reminder_loop():
+    while True:
+        try:
+            now_ts = int(time.time())
+            with db() as conn:
+                rows = conn.execute(
+                    "SELECT id, chat_id, text FROM reminders WHERE sent=0 AND due_ts<=?",
+                    (now_ts,),
+                ).fetchall()
+                for r in rows:
+                    try:
+                        bot.send_message(r["chat_id"], f"⏰ *Eslatma:* {r['text']}")
+                    except Exception as error:
+                        print("eslatma yuborilmadi:", error)
+                    conn.execute("UPDATE reminders SET sent=1 WHERE id=?", (r["id"],))
+        except Exception as error:
+            print("reminder loop:", error)
+        time.sleep(20)
+
+
+# ---------------------------------------------------------------- tools
+def tool_web_search(query, max_results=5):
+    try:
+        resp = requests.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query},
+            headers={"User-Agent": "Mozilla/5.0 (altra agent)"},
+            timeout=20,
+        )
+        items = re.findall(
+            r'<a rel="nofollow" class="result__a" href="(.*?)".*?>(.*?)</a>',
+            resp.text,
+            re.S,
+        )
+        out = []
+        for href, title in items[:max_results]:
+            clean = re.sub(r"<.*?>", "", unescape(title)).strip()
+            out.append(f"- {clean}\n  {unescape(href)}")
+        return "\n".join(out) if out else "Natija topilmadi."
+    except Exception as error:
+        return f"Qidiruv ishlamadi: {error}"
+
+
+def tool_fetch_url(url):
+    try:
+        resp = requests.get(
+            url, timeout=25, headers={"User-Agent": "Mozilla/5.0 (altra agent)"}
+        )
+        html = re.sub(r"<(script|style).*?</\1>", " ", resp.text, flags=re.S | re.I)
+        text = re.sub(r"<[^>]+>", " ", html)
+        text = re.sub(r"\s+", " ", unescape(text)).strip()
+        return text[:6000]
+    except Exception as error:
+        return f"Ochilmadi: {error}"
+
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Internetdan qidirish (yangiliklar, faktlar, narxlar).",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_url",
+            "description": "Bitta sahifani ochib matnini o'qish.",
+            "parameters": {
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember",
+            "description": "Ega haqida uzoq saqlanadigan faktni xotiraga yozish.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "value": {"type": "string"},
+                },
+                "required": ["key", "value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recall",
+            "description": "Xotiradan fakt qidirish.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_reminder",
+            "description": "Eslatma qo'yish. when: '10m', '2 soat', '09:30', 'ertaga 09:00'.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "when": {"type": "string"},
+                },
+                "required": ["text", "when"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_reminders",
+            "description": "Kelgusi eslatmalar ro'yxati.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
+
+def run_tool(name, args, chat_id, user_id):
+    if name == "web_search":
+        return tool_web_search(args.get("query", ""))
+    if name == "fetch_url":
+        return tool_fetch_url(args.get("url", ""))
+    if name == "remember":
+        save_fact(user_id, args.get("key", "")[:80], args.get("value", "")[:800])
+        return "Yozildi."
+    if name == "recall":
+        return search_facts(user_id, args.get("query", ""))
+    if name == "set_reminder":
+        due = parse_when(args.get("when", ""))
+        if not due:
+            return "Vaqtni tushunmadim. '10m', '2 soat', '09:30', 'ertaga 09:00' formatida yozing."
+        add_reminder(chat_id, args.get("text", ""), due)
+        local = datetime.fromtimestamp(due, TZ).strftime("%d.%m %H:%M")
+        return f"Eslatma qo'yildi: {local}"
+    if name == "list_reminders":
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT text, due_ts FROM reminders WHERE chat_id=? AND sent=0 ORDER BY due_ts LIMIT 20",
+                (chat_id,),
+            ).fetchall()
+        if not rows:
+            return "Kelgusi eslatmalar yo'q."
+        return "\n".join(
+            f"- {datetime.fromtimestamp(r['due_ts'], TZ).strftime('%d.%m %H:%M')} — {r['text']}"
+            for r in rows
+        )
+    return "Noma'lum vosita."
+
+
+# ---------------------------------------------------------------- prompt
+def system_prompt(user_id):
+    now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M, %A")
+    return (
+        "Sen ALTRA — egasining shaxsiy agenti. Ega: Abdulhadi (Toshkent, UTC+5).\n"
+        f"Hozir: {now} (Asia/Tashkent).\n"
+        "Til: o'zbek (lotin), qisqa va aniq. Keraksiz kirish so'zsiz javob ber.\n"
+        "Qoidalar:\n"
+        "- Faktlarni o'ylab topma. Bilmasang — web_search bilan tekshir yoki 'bilmayman' de.\n"
+        "- Ega haqida yangi doimiy fakt bilsang (ism, loyiha, reja, afzallik) — remember bilan yoz.\n"
+        "- Eslatma so'rasa yoki vaqtni aytsa — set_reminder bilan qo'y, vaqtni so'ramay hisobla.\n"
+        "- Javob 3-6 jumladan oshmasin, kerak bo'lsa qisqa ro'yxat.\n"
+        "- Hech qanday sirni (token, parol) chiqarma.\n\n"
+        "Xotira:\n" + facts_text(user_id)
+    )
+
+
+def ask_ai(chat_id, user_id, user_text):
+    messages = [{"role": "system", "content": system_prompt(user_id)}]
+    messages += recent_history(chat_id)
+    messages.append({"role": "user", "content": user_text})
+
+    for _ in range(4):
+        resp = client.chat.completions.create(
+            model=MODEL, messages=messages, tools=TOOLS, temperature=0.4
+        )
+        msg = resp.choices[0].message
+        if msg.tool_calls:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments,
+                            },
+                        }
+                        for tc in msg.tool_calls
+                    ],
+                }
+            )
+            for tc in msg.tool_calls:
+                try:
+                    args = json.loads(tc.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                result = run_tool(tc.function.name, args, chat_id, user_id)
+                messages.append(
+                    {"role": "tool", "tool_call_id": tc.id, "content": result}
+                )
+            continue
+        return msg.content or "..."
+
+    return "Bir joyda qotib qoldim, qaytadan yozing."
+
+
+# ---------------------------------------------------------------- handlers
+def is_owner(message):
+    return message.from_user and message.from_user.id == OWNER_ID
+
+
+@bot.message_handler(commands=["start", "help"])
+def cmd_start(message):
+    if not is_owner(message):
+        return
+    bot.reply_to(
+        message,
+        "Salom. Men ALTRA — shaxsiy agentingiz.\n\n"
+        "Nima qila olaman: internetdan qidirish, xotira (faktlarni eslab qolaman), "
+        "eslatmalar, fayl va havolalarni o'qish.\n\n"
+        "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
+        "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
+    )
+
+
+@bot.message_handler(commands=["facts"])
+def cmd_facts(message):
+    if not is_owner(message):
+        return
+    bot.reply_to(message, "Xotira:\n" + facts_text(message.from_user.id))
+
+
+@bot.message_handler(commands=["reminders"])
+def cmd_reminders(message):
+    if not is_owner(message):
+        return
+    bot.reply_to(message, run_tool("list_reminders", {}, message.chat.id, message.from_user.id))
+
+
+@bot.message_handler(func=lambda m: True, content_types=["text"])
+def on_text(message):
+    if not is_owner(message):
+        bot.reply_to(message, "Bu bot shaxsiy.")
+        return
+    user_text = (message.text or "").strip()
+    if not user_text:
+        return
+    bot.send_chat_action(message.chat.id, "typing")
+    try:
+        answer = ask_ai(message.chat.id, message.from_user.id, user_text)
+    except Exception as error:
+        print("ai error:", error)
+        answer = f"Xato: {type(error).__name__}. Birozdan keyin qayta urinib ko'ring."
+    add_history(message.chat.id, "user", user_text)
+    add_history(message.chat.id, "assistant", answer)
+    bot.reply_to(message, answer)
+
+
+@bot.message_handler(content_types=["document", "photo", "voice"])
+def on_media(message):
+    if not is_owner(message):
+        return
+    bot.reply_to(
+        message,
+        "Fayllarni o'qish v1 da yo'q — keyingi versiyada qo'shaman. Hozir matn yuboring.",
+    )
+
+
+# ---------------------------------------------------------------- main
+if __name__ == "__main__":
+    init_db()
+    threading.Thread(target=reminder_loop, daemon=True).start()
+    print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}")
+    while True:
+        try:
+            bot.infinity_polling(timeout=60, long_polling_timeout=30)
+        except Exception as error:
+            print("polling crash:", error)
+            time.sleep(5)
