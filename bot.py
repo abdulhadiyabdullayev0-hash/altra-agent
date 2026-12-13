@@ -587,30 +587,34 @@ def rw_projects():
     """Railway'dagi barcha loyihalar (account token kerak)."""
     if not RW_TOKEN:
         return "Railway ulanmagan."
-    j = _rw("query{me{projects{edges{node{id name}}}}}")
-    edges = (j.get("data") or {}).get("me", {}).get("projects", {}).get("edges") or []
+    j = _rw("query{projects{edges{node{id name}}}}")
+    edges = (j.get("data") or {}).get("projects", {}).get("edges") or []
     if not edges:
-        return "Loyiha topilmadi yoki token project-scope (account token kerak)."
+        j = _rw("query{me{projects{edges{node{id name}}}}}")
+        edges = (j.get("data") or {}).get("me", {}).get("projects", {}).get("edges") or []
+    if not edges:
+        return f"Loyiha topilmadi: {_rw_err(j)}"
     return "\n".join(f"{e['node']['name']} — {e['node']['id']}" for e in edges)
 
 
 def rw_tree(project_id=None):
-    """Loyiha ichidagi environment va service'lar."""
+    """Loyiha ichidagi environment va service'lar (id yoki nom bilan)."""
     pid = project_id or RW_PROJECT
     if not RW_TOKEN:
         return "Railway ulanmagan."
     j = _rw(
-        "query($id:String!){project(id:$id){name environments{edges{node{id name}}} services{edges{node{id name}}}}}",
-        {"id": pid},
+        "query{projects{edges{node{id name environments{edges{node{id name}}} services{edges{node{id name}}}}}}}"
     )
-    p = (j.get("data") or {}).get("project")
-    if not p:
-        return f"Loyiha topilmadi: {_rw_err(j)}"
-    envs = p["environments"]["edges"]
-    svcs = p["services"]["edges"]
-    out = [f"Loyiha: {p['name']} ({pid})"]
-    out += [f"  env: {e['node']['name']} — {e['node']['id']}" for e in envs]
-    out += [f"  service: {s['node']['name']} — {s['node']['id']}" for s in svcs]
+    edges = (j.get("data") or {}).get("projects", {}).get("edges") or []
+    node = next(
+        (e["node"] for e in edges if e["node"]["id"] == pid or e["node"]["name"] == pid),
+        None,
+    )
+    if not node:
+        return f"Loyiha topilmadi: {pid}. rw_projects bilan ro'yxatni ko'ring."
+    out = [f"Loyiha: {node['name']} ({node['id']})"]
+    out += [f"  env: {e['node']['name']} — {e['node']['id']}" for e in node["environments"]["edges"]]
+    out += [f"  service: {s['node']['name']} — {s['node']['id']}" for s in node["services"]["edges"]]
     return "\n".join(out)
 
 
