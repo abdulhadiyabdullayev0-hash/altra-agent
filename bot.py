@@ -35,6 +35,7 @@ GH_TOKEN = os.getenv("ALTRA_GH_TOKEN", "")
 GH_REPO = os.getenv("ALTRA_GH_REPO", "abdulhadiyabdullayev0-hash/altra-agent")
 RW_TOKEN = os.getenv("ALTRA_RW_TOKEN", "")
 CF_TOKEN = os.getenv("ALTRA_CF_TOKEN", "")
+BRAVE_KEY = os.getenv("ALTRA_BRAVE_KEY", "") or os.getenv("BRAVE_API_KEY", "")
 CF_API = "https://api.cloudflare.com/client/v4"
 RW_API = "https://backboard.railway.com/graphql/v2"
 RW_PROJECT = "6b48fa6f-0a6f-45b7-8f25-abf167e20b6e"
@@ -372,24 +373,61 @@ def reminder_loop():
 
 
 # ---------------------------------------------------------------- tools
+def _search_brave(query, max_results):
+    resp = requests.get(
+        "https://api.search.brave.com/res/v1/web/search",
+        params={"q": query, "count": max(1, min(int(max_results), 10))},
+        headers={
+            "Accept": "application/json",
+            "X-Subscription-Token": BRAVE_KEY,
+        },
+        timeout=20,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Brave {resp.status_code}: {resp.text[:150]}")
+    data = resp.json()
+    out = []
+    for item in ((data.get("web") or {}).get("results") or [])[:max_results]:
+        title = re.sub(r"<.*?>", "", item.get("title", "")).strip()
+        url = item.get("url", "")
+        desc = re.sub(r"<.*?>", "", unescape(item.get("description", ""))).strip()
+        block = f"- {title}\n  {url}"
+        if desc:
+            block += f"\n  {desc}"
+        out.append(block)
+    return "\n".join(out) if out else "Natija topilmadi."
+
+
+def _search_ddg(query, max_results):
+    resp = requests.post(
+        "https://html.duckduckgo.com/html/",
+        data={"q": query},
+        headers={"User-Agent": "Mozilla/5.0 (altra agent)"},
+        timeout=20,
+    )
+    items = re.findall(
+        r'<a rel="nofollow" class="result__a" href="(.*?)".*?>(.*?)</a>',
+        resp.text,
+        re.S,
+    )
+    out = []
+    for href, title in items[:max_results]:
+        clean = re.sub(r"<.*?>", "", unescape(title)).strip()
+        out.append(f"- {clean}\n  {unescape(href)}")
+    return "\n".join(out) if out else "Natija topilmadi."
+
+
 def tool_web_search(query, max_results=5):
+    query = (query or "").strip()
+    if not query:
+        return "So'rov bo'sh."
+    if BRAVE_KEY:
+        try:
+            return _search_brave(query, max_results)
+        except Exception as error:
+            print("brave search:", error)
     try:
-        resp = requests.post(
-            "https://html.duckduckgo.com/html/",
-            data={"q": query},
-            headers={"User-Agent": "Mozilla/5.0 (altra agent)"},
-            timeout=20,
-        )
-        items = re.findall(
-            r'<a rel="nofollow" class="result__a" href="(.*?)".*?>(.*?)</a>',
-            resp.text,
-            re.S,
-        )
-        out = []
-        for href, title in items[:max_results]:
-            clean = re.sub(r"<.*?>", "", unescape(title)).strip()
-            out.append(f"- {clean}\n  {unescape(href)}")
-        return "\n".join(out) if out else "Natija topilmadi."
+        return _search_ddg(query, max_results)
     except Exception as error:
         return f"Qidiruv ishlamadi: {error}"
 
@@ -1041,10 +1079,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Internetdan qidirish (yangiliklar, faktlar, narxlar).",
+            "description": "Internetdan qidirish (yangiliklar, faktlar, narxlar). Sarlavha, havola va qisqa izoh qaytaradi.",
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string"}},
+                "properties": {
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer", "description": "1-10, standart 5"},
+                },
                 "required": ["query"],
             },
         },
@@ -1487,7 +1528,11 @@ def _s(value):
 
 def run_tool(name, args, chat_id, user_id):
     if name == "web_search":
-        return tool_web_search(args.get("query", ""))
+        try:
+            limit = int(args.get("max_results") or 5)
+        except (TypeError, ValueError):
+            limit = 5
+        return tool_web_search(args.get("query", ""), max(1, min(limit, 10)))
     if name == "fetch_url":
         return tool_fetch_url(args.get("url", ""))
     if name == "remember":
