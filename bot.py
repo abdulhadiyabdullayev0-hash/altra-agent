@@ -627,7 +627,7 @@ def cf_dns_delete(zone, name, rtype=None):
 
 # ---------------------------------------------------------------- qo'llar: GitHub + Railway
 def _gh_url(path="", repo=None):
-    return f"https://api.github.com/repos/{repo or GH_REPO}/contents/{path.lstrip('/')}"
+    return f"https://api.github.com/repos/{repo or GH_REPO}/contents/{(path or '').lstrip('/')}"
 
 
 def _gh_headers():
@@ -651,8 +651,11 @@ def repo_read(path, start=None, end=None, repo=None):
     text = base64.b64decode(data["content"]).decode("utf-8", errors="replace")
     lines = text.splitlines()
     total = len(lines)
-    a = max(1, int(start or 1))
-    b = min(total, int(end or total))
+    try:
+        a = max(1, int(start or 1))
+        b = min(total, int(end or total))
+    except (TypeError, ValueError):
+        a, b = 1, total
     chunk = "\n".join(f"{i:4d}| {lines[i-1]}" for i in range(a, b + 1))
     head = f"[{path}: {a}-{b} / jami {total} satr]\n"
     if len(chunk) > 14000:
@@ -741,6 +744,69 @@ def repo_write(path, content, message="update", replace_all=False, repo=None):
     if r.status_code in (200, 201):
         return f"Yozildi: {path}"
     return f"Yozilmadi: {r.status_code} {r.text[:150]}"
+
+
+def repo_edit(path, old, new, repo=None):
+    """Fayldagi aniq matn bo'lagini almashtirish (to'liq faylni yozmasdan)."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    path = path or ""
+    if ".." in path or path.startswith("/"):
+        return "Yo'l noto'g'ri."
+    if not old:
+        return "old matni bo'sh."
+    get = requests.get(_gh_url(path, repo), headers=_gh_headers(), timeout=30)
+    if get.status_code != 200:
+        return f"Fayl topilmadi: {path} ({get.status_code})"
+    data = get.json()
+    try:
+        text = base64.b64decode(data["content"]).decode("utf-8", "replace")
+    except Exception as error:
+        return f"Faylni o'qish xatosi: {type(error).__name__}"
+    n = text.count(old)
+    if n == 0:
+        return "Bu matn faylda topilmadi — old qismini aynan ko'chirib yozing."
+    if n > 1:
+        return f"Bu matn faylda {n} marta uchraydi — atrofiga qo'shimcha satr qo'shib, faqat bittasiga xos qiling."
+    updated = text.replace(old, new, 1)
+    payload = {
+        "message": f"altra: edit {path}",
+        "content": base64.b64encode(updated.encode()).decode(),
+        "sha": data["sha"],
+    }
+    r = requests.put(_gh_url(path, repo), headers=_gh_headers(), json=payload, timeout=60)
+    if r.status_code in (200, 201):
+        return f"O'zgartirildi: {path} (1 joy). Push deploy qiladi."
+    return f"Yozilmadi: {r.status_code} {r.text[:150]}"
+
+
+def py_check(path, repo=None):
+    """Repo'dagi Python faylni sintaksisga tekshirish (bajarilmaydi)."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    r = requests.get(_gh_url(path or "", repo), headers=_gh_headers(), timeout=30)
+    if r.status_code != 200:
+        return f"Fayl topilmadi: {path} ({r.status_code})"
+    try:
+        text = base64.b64decode(r.json()["content"]).decode("utf-8", "replace")
+    except Exception as error:
+        return f"O'qish xatosi: {type(error).__name__}"
+    try:
+        compile(text, path or "file", "exec")
+        return f"Sintaksis toza: {path} ({len(text.splitlines())} satr)."
+    except SyntaxError as error:
+        return f"Sintaksis xatosi: qator {error.lineno}: {error.msg} | {str(error.text or '').strip()[:120]}"
+
+
+def env_get(name):
+    """O'z muhitidagi env o'zgaruvchi bor-yo'qligini tekshirish (qiymat ko'rsatilmaydi)."""
+    nm = (name or "").strip()
+    if not nm:
+        return "Nom bo'sh."
+    v = os.environ.get(nm)
+    if v is None:
+        return f"{nm}: o'rnatilmagan."
+    return f"{nm}: o'rnatilgan ({len(v)} belgi). Qiymat xavfsizlik uchun ko'rsatilmaydi."
 
 
 def gh_repos():
@@ -1199,6 +1265,50 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "repo_edit",
+            "description": "Fayldagi aniq matn bo'lagini almashtirish — katta faylni to'liq qayta yozmasdan o'zgartirish. old matni faylda aynan bir marta uchragan bo'lishi kerak.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old": {"type": "string", "description": "aynan mavjud matn"},
+                    "new": {"type": "string", "description": "yangi matn"},
+                    "repo": {"type": "string"},
+                },
+                "required": ["path", "old", "new"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "env_get",
+            "description": "O'z muhitidagi env o'zgaruvchi o'rnatilganmi — tekshirish (qiymatni ko'rsatmaydi).",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "py_check",
+            "description": "Repo'dagi Python faylni sintaksisga tekshirish — deploydan oldin xatoni topish uchun (kod bajarilmaydi).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "repo": {"type": "string"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "gh_repos",
             "description": "Ega GitHub hisobidagi barcha repo'lar ro'yxati (boshqa loyihalarni topish uchun).",
             "parameters": {"type": "object", "properties": {}},
@@ -1371,6 +1481,10 @@ TOOLS = [
 ]
 
 
+def _s(value):
+    return str(value).strip() if value is not None else ""
+
+
 def run_tool(name, args, chat_id, user_id):
     if name == "web_search":
         return tool_web_search(args.get("query", ""))
@@ -1432,11 +1546,17 @@ def run_tool(name, args, chat_id, user_id):
             )
         return "Bajarildi deb belgilandi." if cur.rowcount else "Bunday vazifa topilmadi."
     if name == "repo_read":
-        return repo_read(args.get("path", ""), args.get("start"), args.get("end"), args.get("repo"))
+        return repo_read(_s(args.get("path")), args.get("start"), args.get("end"), _s(args.get("repo")))
     if name == "repo_list":
-        return repo_list(args.get("path", ""), args.get("repo"))
+        return repo_list(_s(args.get("path")), _s(args.get("repo")))
     if name == "repo_search":
-        return repo_search(args.get("query", ""), args.get("repo"))
+        return repo_search(_s(args.get("query")), _s(args.get("repo")))
+    if name == "repo_edit":
+        return repo_edit(args.get("path"), args.get("old"), args.get("new"), args.get("repo"))
+    if name == "py_check":
+        return py_check(_s(args.get("path")), _s(args.get("repo")))
+    if name == "env_get":
+        return env_get(args.get("name", ""))
     if name == "gh_repos":
         return gh_repos()
     if name == "gh_create":
@@ -1470,23 +1590,23 @@ def run_tool(name, args, chat_id, user_id):
     if name == "cf_zones":
         return cf_zones()
     if name == "cf_dns_list":
-        return cf_dns_list(args.get("zone", ""))
+        return cf_dns_list(_s(args.get("zone")))
     if name == "cf_dns_set":
         return cf_dns_set(
-            args.get("zone", ""),
-            args.get("type", "A"),
-            args.get("name", "@"),
-            args.get("content", ""),
-            args.get("proxied", False),
+            _s(args.get("zone")),
+            args.get("type") or "A",
+            _s(args.get("name")) or "@",
+            _s(args.get("content")),
+            bool(args.get("proxied", False)),
         )
     if name == "http_request":
         return http_request(
-            args.get("url", ""), args.get("method", "GET"), args.get("headers"), args.get("body")
+            _s(args.get("url")), args.get("method") or "GET", args.get("headers"), args.get("body")
         )
     if name == "site_check":
-        return site_check(args.get("target", ""))
+        return site_check(_s(args.get("target")))
     if name == "dns_lookup":
-        return dns_lookup(args.get("domain", ""), args.get("rtype", "A"))
+        return dns_lookup(_s(args.get("domain")), args.get("rtype") or "A")
     if name == "deploy_status":
         return deploy_status(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
     if name == "deploy_logs":
@@ -1551,8 +1671,13 @@ Qoidalar:
   3) repo_read — faqat kerakli faylni va satr oralig'ini o'qi (start/end).
   4) javob yoki o'zgarishdan oldin o'qiganingni ko'rsatib, nima qilayotganini ayt.
   Kod vazifasida modelni pro qilish foydali: set_model('pro').
+- Katta faylni o'zgartirish uchun repo_edit ishlat: old matn (aynan 1 marta uchraydigan
+  bo'lak) va new matn beriladi — faylning qolgani tegmaydi. Bu eng ishonchli yo'l.
 - repo_write faqat faylning TO'LIQ yangi mazmunini oladi — qismini emas. To'liq o'qimasang,
   yozma; aks holda fayl buziladi (bot buni bloklaydi).
+- env o'zgaruvchi qo'yilganini tekshirish: env_get("NOM") — qiymatni ko'rsatmaydi,
+  faqat o'rnatilgan/o'rnatilmaganini aytadi.
+- Har qanday kod o'zgarishidan keyin deploydan OLDIN py_check bilan sintaksisni tekshir.
 - Deploy'ni faqat ega so'raganda yoki o'z tuzatishingni tekshirish uchun ishlat, va natijani ayt."""
 
 
@@ -1854,8 +1979,10 @@ def on_text(message):
     try:
         answer = ask_ai(message.chat.id, message.from_user.id, user_text, status=update)
     except Exception as error:
-        print("ai error:", error)
-        answer = f"Xato: {type(error).__name__}. Birozdan keyin qayta urinib ko'ring."
+        import traceback
+        traceback.print_exc()
+        print("ai error:", type(error).__name__, str(error)[:300], flush=True)
+        answer = f"Xato: {type(error).__name__}: {str(error)[:100]}"
     close()
     add_history(message.chat.id, "user", user_text)
     add_history(message.chat.id, "assistant", answer)
