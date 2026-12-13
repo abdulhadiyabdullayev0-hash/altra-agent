@@ -25,6 +25,8 @@ from openai import OpenAI
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 MODEL = os.getenv("MODEL", "gpt-4o-mini")
+# deepseek-v4-pro rasmni ko'rmaydi — rasmlar flash'ga yuboriladi
+VISION_MODEL = os.getenv("VISION_MODEL", "deepseek-flash")
 BASE_URL = os.getenv("BASE_URL", "").strip()  # masalan https://api.deepseek.com
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 
@@ -750,6 +752,11 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     messages += recent_history(chat_id)
     messages.append({"role": "user", "content": content or user_text})
 
+    has_image = isinstance(content, list) and any(
+        p.get("type") == "image_url" for p in content
+    )
+    model = VISION_MODEL if has_image else MODEL
+
     for _ in range(4):
         if status:
             status("🧠 O'ylayapman...")
@@ -758,7 +765,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
             # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq javob
             kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         resp = client.chat.completions.create(
-            model=MODEL, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
+            model=model, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
         )
         msg = resp.choices[0].message
         if msg.tool_calls:
