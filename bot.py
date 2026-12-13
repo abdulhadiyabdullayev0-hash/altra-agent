@@ -27,6 +27,15 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 MODEL = os.getenv("MODEL", "gpt-4o-mini")
 BASE_URL = os.getenv("BASE_URL", "").strip()  # masalan https://api.deepseek.com
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
+
+# Qo'llar: faqat o'z repo va o'z Railway loyihasi (boshqasiga ruxsat yo'q)
+GH_TOKEN = os.getenv("ALTRA_GH_TOKEN", "")
+GH_REPO = os.getenv("ALTRA_GH_REPO", "abdulhadiyabdullayev0-hash/altra-agent")
+RW_TOKEN = os.getenv("ALTRA_RW_TOKEN", "")
+RW_API = "https://backboard.railway.com/graphql/v2"
+RW_PROJECT = "6b48fa6f-0a6f-45b7-8f25-abf167e20b6e"
+RW_ENV = "9c5573f8-592c-47f6-97bf-7aaa0ce08e98"
+RW_SERVICE = "fb3af68b-1f46-472c-9409-973b56bbe4f0"
 TZ = timezone(timedelta(hours=5))  # Asia/Tashkent
 DB_PATH = os.getenv("DB_PATH", "agent.db")
 MEM_DIR = Path(os.getenv("MEM_DIR", "memory"))
@@ -359,6 +368,93 @@ def tool_fetch_url(url):
         return f"Ochilmadi: {error}"
 
 
+# ---------------------------------------------------------------- qo'llar: GitHub + Railway
+def _gh_url(path=""):
+    return f"https://api.github.com/repos/{GH_REPO}/contents/{path.lstrip('/')}"
+
+
+def _gh_headers():
+    return {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
+
+
+def repo_read(path):
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    r = requests.get(_gh_url(path), headers=_gh_headers(), timeout=30)
+    if r.status_code == 404:
+        return f"Fayl topilmadi: {path}"
+    if r.status_code != 200:
+        return f"GitHub xatosi: {r.status_code}"
+    data = r.json()
+    if isinstance(data, list):
+        return "\n".join(f"{x['type']}: {x['path']}" for x in data) or "Bo'sh papka."
+    if data.get("type") != "file":
+        return "Bu fayl emas."
+    return base64.b64decode(data["content"]).decode("utf-8", errors="replace")[:12000]
+
+
+def repo_write(path, content, message="update"):
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    get = requests.get(_gh_url(path), headers=_gh_headers(), timeout=30)
+    sha = get.json().get("sha") if get.status_code == 200 else None
+    payload = {"message": message, "content": base64.b64encode(content.encode()).decode()}
+    if sha:
+        payload["sha"] = sha
+    r = requests.put(_gh_url(path), headers=_gh_headers(), json=payload, timeout=60)
+    if r.status_code in (200, 201):
+        return f"Yozildi: {path}"
+    return f"Yozilmadi: {r.status_code} {r.text[:150]}"
+
+
+def _rw(query, variables=None):
+    r = requests.post(
+        RW_API,
+        headers={"Project-Access-Token": RW_TOKEN, "Content-Type": "application/json"},
+        json={"query": query, "variables": variables or {}},
+        timeout=60,
+    )
+    return r.json()
+
+
+def deploy_status():
+    if not RW_TOKEN:
+        return "Railway ulanmagan."
+    j = _rw(
+        """query{serviceInstance(serviceId:"%s",environmentId:"%s"){latestDeployment{status createdAt}}}"""
+        % (RW_SERVICE, RW_ENV)
+    )
+    dep = j.get("data", {}).get("serviceInstance", {}).get("latestDeployment") or {}
+    return f"Deploy: {dep.get('status')} · {dep.get('createdAt', '')[:16]}"
+
+
+def deploy_logs(lines=25):
+    if not RW_TOKEN:
+        return "Railway ulanmagan."
+    j = _rw(
+        """query{serviceInstance(serviceId:"%s",environmentId:"%s"){latestDeployment{id}}}"""
+        % (RW_SERVICE, RW_ENV)
+    )
+    dep = j.get("data", {}).get("serviceInstance", {}).get("latestDeployment", {}).get("id")
+    if not dep:
+        return "Deploy topilmadi."
+    logs = _rw(
+        "query($d:String!){deploymentLogs(deploymentId:$d,limit:200){timestamp message}}",
+        {"d": dep},
+    ).get("data", {}).get("deploymentLogs", [])
+    return "\n".join(f"{x['timestamp'][11:19]} {x['message'][:160]}" for x in logs[-lines:])
+
+
+def deploy_now():
+    if not RW_TOKEN:
+        return "Railway ulanmagan."
+    j = _rw(
+        'mutation{serviceInstanceRedeploy(environmentId:"%s",serviceId:"%s")}'
+        % (RW_ENV, RW_SERVICE)
+    )
+    return "Deploy boshlandi." if j.get("data") else f"Deploy xatosi: {str(j)[:150]}"
+
+
 TOOLS = [
     {
         "type": "function",
@@ -469,6 +565,61 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_read",
+            "description": "O'z GitHub repo'dan faylni yoki papka ro'yxatini o'qish (faqat altra-agent).",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_write",
+            "description": "O'z repo'ga fayl yozish yoki yangilash (faqat altra-agent). Push avtomatik deploy qiladi.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                    "message": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "deploy_status",
+            "description": "O'z Railway loyihasidagi oxirgi deploy holati.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "deploy_logs",
+            "description": "Oxirgi deploy loglarining oxirgi qatorlari — xatoni topish uchun.",
+            "parameters": {
+                "type": "object",
+                "properties": {"lines": {"type": "integer"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "deploy_now",
+            "description": "O'z loyihasini qayta deploy qilish (kod o'zgarmagan bo'lsa ham).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 ]
 
 
@@ -532,6 +683,19 @@ def run_tool(name, args, chat_id, user_id):
                 (args.get("id", 0), chat_id),
             )
         return "Bajarildi deb belgilandi." if cur.rowcount else "Bunday vazifa topilmadi."
+    if name == "repo_read":
+        return repo_read(args.get("path", ""))
+    if name == "repo_write":
+        path = args.get("path", "")
+        if ".." in path or path.startswith("/"):
+            return "Yo'l noto'g'ri."
+        return repo_write(path, args.get("content", ""), args.get("message", "altra: update"))
+    if name == "deploy_status":
+        return deploy_status()
+    if name == "deploy_logs":
+        return deploy_logs(int(args.get("lines", 25) or 25))
+    if name == "deploy_now":
+        return deploy_now()
     return "Noma'lum vosita."
 
 
@@ -560,7 +724,12 @@ Qoidalar:
 - Ega haqida yangi doimiy fakt (loyiha, reja, odat, afzallik) — remember bilan yoz.
 - Eslatma so'rasa yoki vaqt aytsa — set_reminder bilan qo'y, vaqtni so'rab ovora qilma.
 - Javob 3-6 jumla; uzun ro'yxat faqat hisobot/cheklist so'ralganda.
-- Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma."""
+- Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma.
+- Senda o'z kodini ko'rish va o'zgartirish imkoni bor (repo_read, repo_write) va deploy
+  holatini tekshirish (deploy_status, deploy_logs, deploy_now). Faqat o'z repong va
+  o'z Railway loyihang — boshqa loyihalarga tega olmaysan.
+- Kod yozishdan oldin mavjud faylni repo_read bilan o'qi. Deploy'ni faqat ega so'raganda
+  yoki o'z tuzatishingni tekshirish uchun ishlat, va natijani ayt."""
 
 
 def system_prompt(user_id, user_text=""):
