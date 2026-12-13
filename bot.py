@@ -23,6 +23,7 @@ from openai import OpenAI
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 MODEL = os.getenv("MODEL", "gpt-4o-mini")
+BASE_URL = os.getenv("BASE_URL", "").strip()  # masalan https://api.deepseek.com
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 TZ = timezone(timedelta(hours=5))  # Asia/Tashkent
 DB_PATH = os.getenv("DB_PATH", "agent.db")
@@ -32,7 +33,7 @@ if not BOT_TOKEN or not OPENAI_API_KEY or not OWNER_ID:
     raise SystemExit("BOT_TOKEN, OPENAI_API_KEY, OWNER_ID kerak")
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
-client = OpenAI(api_key=OPENAI_API_KEY)
+client = OpenAI(api_key=OPENAI_API_KEY, base_url=BASE_URL or None)
 DB = Path(DB_PATH)
 
 
