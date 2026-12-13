@@ -1382,6 +1382,60 @@ def system_prompt(user_id, user_text=""):
     return prompt
 
 
+CODE_TOOLS = {
+    "repo_write", "gh_create", "rw_create_project", "rw_set_vars", "deploy_now",
+    "repo_read", "repo_search", "repo_list", "deploy_status", "deploy_logs", "rw_domains",
+}
+CODE_WORDS = (
+    "kod", "deploy", "xato", "error", "bug", "tuzat", "tekshir", "check", "funksiya",
+    "fayl", "repo", "server", "log", "domen", "railway", "github",
+)
+
+
+def needs_verify(used, text):
+    if used & {"repo_write", "gh_create", "rw_create_project", "rw_set_vars", "deploy_now"}:
+        return True
+    t = (text or "").lower()
+    return any(w in t for w in CODE_WORDS)
+
+
+def verify_answer(question, answer, used, model):
+    """Javobni alohida ko'zdan o'tkazish. Muammo bo'lsa matn, bo'lmasa None."""
+    ctx = ""
+    if "deploy_now" in used or "deploy_status" in used:
+        ctx = "\nDeploy holati: " + deploy_status()
+    prompt = (
+        "Sen qattiqqo'l tekshiruvchisan. Quyidagi savol va javobni ko'rib chiq.\n"
+        "Tekshir: savolga to'liq javob berilganmi; faktlar (fayl, id, son, raqam) "
+        "to'g'rimi; qadam tashlab ketilmaganmi; javobda bo'sh va'da bormi.\n"
+        "Agar hammasi joyida bo'lsa faqat OK deb yoz.\n"
+        "Agar muammo bo'lsa: MUAMMO: <aniq nima xato> va TUZAT: <nima qilish kerak>. "
+        "Ortiqcha gap yozma.\n" + ctx +
+        "\nSAVOL: " + question[:1500] +
+        "\nJAVOB: " + answer[:3000]
+    )
+    try:
+        kwargs = {}
+        if "deepseek" in BASE_URL:
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        r = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": "Sen tekshiruvchisan. Faqat OK yoki MUAMMO/TUZAT yozasan."},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.1,
+            max_tokens=500,
+            **kwargs,
+        )
+        txt = (r.choices[0].message.content or "").strip()
+        if not txt or txt.upper().startswith("OK"):
+            return None
+        return txt
+    except Exception:
+        return None
+
+
 def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     messages = [{"role": "system", "content": system_prompt(user_id, user_text)}]
     messages += recent_history(chat_id)
@@ -1391,8 +1445,10 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         p.get("type") == "image_url" for p in content
     )
     model = VISION_MODEL if has_image else get_model(chat_id)
+    used = set()
+    revisions = 0
 
-    for _ in range(4):
+    for _ in range(7):
         if status:
             status("🧠 O'ylayapman...")
         kwargs = {}
@@ -1428,12 +1484,34 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                     args = {}
                 if status:
                     status(f"🔧 {tc.function.name}...")
+                used.add(tc.function.name)
                 result = run_tool(tc.function.name, args, chat_id, user_id)
                 messages.append(
                     {"role": "tool", "tool_call_id": tc.id, "content": result}
                 )
             continue
-        return msg.content or "..."
+
+        answer = msg.content or "..."
+        # O'z-o'zini tekshirish: kod/deploy ishlarida va aniq faktli savollarda
+        if revisions < 1 and not has_image and needs_verify(used, user_text):
+            if status:
+                status("🔍 Tekshiryapman...")
+            issue = verify_answer(user_text, answer, used, model)
+            if issue:
+                revisions += 1
+                messages.append({"role": "assistant", "content": answer})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Tekshiruvchi quyidagi muammolarni topdi:\n" + issue +
+                            "\nEndi shularni hisobga olib, tuzatilgan yakuniy javobni yoz. "
+                            "Faqat yakuniy javobni yoz, tekshiruv haqida gapirma."
+                        ),
+                    }
+                )
+                continue
+        return answer
 
     return "Bir joyda qotib qoldim, qaytadan yozing."
 
