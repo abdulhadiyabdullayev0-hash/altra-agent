@@ -4,6 +4,8 @@ Bitta fayl: Telegram bot + OpenAI tool-calling + SQLite xotira + eslatmalar.
 Faqat egasiga javob beradi (OWNER_ID).
 """
 
+import base64
+import io
 import json
 import os
 import re
@@ -397,12 +399,14 @@ def system_prompt(user_id):
     )
 
 
-def ask_ai(chat_id, user_id, user_text):
+def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     messages = [{"role": "system", "content": system_prompt(user_id)}]
     messages += recent_history(chat_id)
-    messages.append({"role": "user", "content": user_text})
+    messages.append({"role": "user", "content": content or user_text})
 
     for _ in range(4):
+        if status:
+            status("🧠 O'ylayapman...")
         kwargs = {}
         if "deepseek" in BASE_URL:
             # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq javob
@@ -434,6 +438,8 @@ def ask_ai(chat_id, user_id, user_text):
                     args = json.loads(tc.function.arguments or "{}")
                 except json.JSONDecodeError:
                     args = {}
+                if status:
+                    status(f"🔧 {tc.function.name}...")
                 result = run_tool(tc.function.name, args, chat_id, user_id)
                 messages.append(
                     {"role": "tool", "tool_call_id": tc.id, "content": result}
@@ -442,6 +448,54 @@ def ask_ai(chat_id, user_id, user_text):
         return msg.content or "..."
 
     return "Bir joyda qotib qoldim, qaytadan yozing."
+
+
+# ---------------------------------------------------------------- status
+def make_status(chat_id):
+    """Jonli status xabari: 'o'ylayapman' -> 'asbob ishlatyapman' -> o'chadi."""
+    try:
+        msg = bot.send_message(chat_id, "⏳ O'ylayapman...")
+    except Exception:
+        return (lambda _t: None), (lambda: None)
+
+    def update(text):
+        try:
+            bot.edit_message_text(text, chat_id, msg.message_id)
+        except Exception:
+            pass
+
+    def close():
+        try:
+            bot.delete_message(chat_id, msg.message_id)
+        except Exception:
+            pass
+
+    return update, close
+
+
+# ---------------------------------------------------------------- media
+def download(file_id):
+    info = bot.get_file(file_id)
+    return bot.download_file(info.file_path)
+
+
+def pdf_to_text(data):
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    text = "\n".join((page.extract_text() or "") for page in reader.pages)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def doc_text(name, mime, data):
+    mime = (mime or "").lower()
+    name = (name or "").lower()
+    if mime == "application/pdf" or name.endswith(".pdf"):
+        text = pdf_to_text(data)
+        return text[:12000] or "[PDF ochildi, lekin matn topilmadi — skaner rasm bo'lishi mumkin.]"
+    if mime.startswith("text/") or name.endswith((".txt", ".md", ".csv", ".json", ".py", ".html")):
+        return data.decode("utf-8", errors="replace")[:12000]
+    return None
 
 
 # ---------------------------------------------------------------- handlers
@@ -456,8 +510,8 @@ def cmd_start(message):
     bot.reply_to(
         message,
         "Salom. Men ALTRA — shaxsiy agentingiz.\n\n"
-        "Nima qila olaman: internetdan qidirish, xotira (faktlarni eslab qolaman), "
-        "eslatmalar, fayl va havolalarni o'qish.\n\n"
+        "Nima qila olaman: internetdan qidirish, rasm va PDF/hujjatlarni o'qish, "
+        "xotira (faktlarni eslab qolaman), eslatmalar va havolalarni ochish.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
     )
@@ -486,24 +540,95 @@ def on_text(message):
     if not user_text:
         return
     bot.send_chat_action(message.chat.id, "typing")
+    update, close = make_status(message.chat.id)
     try:
-        answer = ask_ai(message.chat.id, message.from_user.id, user_text)
+        answer = ask_ai(message.chat.id, message.from_user.id, user_text, status=update)
     except Exception as error:
         print("ai error:", error)
         answer = f"Xato: {type(error).__name__}. Birozdan keyin qayta urinib ko'ring."
+    close()
     add_history(message.chat.id, "user", user_text)
     add_history(message.chat.id, "assistant", answer)
     bot.reply_to(message, answer)
 
 
-@bot.message_handler(content_types=["document", "photo", "voice"])
-def on_media(message):
+@bot.message_handler(content_types=["photo"])
+def on_photo(message):
     if not is_owner(message):
         return
-    bot.reply_to(
-        message,
-        "Fayllarni o'qish v1 da yo'q — keyingi versiyada qo'shaman. Hozir matn yuboring.",
-    )
+    caption = (message.caption or "").strip() or "Rasmda nima bor? Muhim joylarini qisqa ayt."
+    bot.send_chat_action(message.chat.id, "typing")
+    update, close = make_status(message.chat.id)
+    try:
+        data = download(message.photo[-1].file_id)
+        b64 = base64.b64encode(data).decode()
+        content = [
+            {"type": "text", "text": caption},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+        ]
+        answer = ask_ai(
+            message.chat.id, message.from_user.id,
+            f"[rasm] {caption}", content=content, status=update,
+        )
+    except Exception as error:
+        print("photo error:", error)
+        answer = f"Rasmni o'qiy olmadim: {type(error).__name__}."
+    close()
+    add_history(message.chat.id, "user", f"[rasm] {caption}")
+    add_history(message.chat.id, "assistant", answer)
+    bot.reply_to(message, answer)
+
+
+@bot.message_handler(content_types=["document"])
+def on_document(message):
+    if not is_owner(message):
+        return
+    doc = message.document
+    caption = (message.caption or "").strip()
+    bot.send_chat_action(message.chat.id, "typing")
+    update, close = make_status(message.chat.id)
+    try:
+        data = download(doc.file_id)
+        mime = doc.mime_type or ""
+        if mime.startswith("image/"):
+            b64 = base64.b64encode(data).decode()
+            content = [
+                {"type": "text", "text": caption or "Rasmda nima bor?"},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            ]
+            question = f"[rasm] {caption or doc.file_name}"
+        else:
+            text = doc_text(doc.file_name, mime, data)
+            if text is None:
+                close()
+                bot.reply_to(
+                    message,
+                    "Bu turdagi faylni o'qiy olmayman. PDF, rasm, txt, md, csv, json yuboring.",
+                )
+                return
+            question = (
+                (caption + "\n\n" if caption else "")
+                + f"[Hujjat: {doc.file_name}]\n{text}"
+            )
+            content = None
+        answer = ask_ai(
+            message.chat.id, message.from_user.id,
+            f"[fayl] {doc.file_name}", content=content, status=update,
+        )
+    except Exception as error:
+        print("doc error:", error)
+        answer = f"Faylni o'qiy olmadim: {type(error).__name__}."
+    close()
+    add_history(message.chat.id, "user", f"[fayl] {doc.file_name} {caption}".strip())
+    add_history(message.chat.id, "assistant", answer)
+    bot.reply_to(message, answer)
+
+
+@bot.message_handler(content_types=["voice"])
+def on_voice(message):
+    if not is_owner(message):
+        return
+    bot.reply_to(message, "Ovozli xabarni hali tushunmayman — matn yoki rasm yuboring.")
 
 
 # ---------------------------------------------------------------- main
