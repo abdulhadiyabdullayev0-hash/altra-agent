@@ -99,6 +99,11 @@ def init_db():
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS summary (
+                chat_id INTEGER PRIMARY KEY,
+                text TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(reminders)")]
@@ -137,6 +142,65 @@ def recent_history(chat_id, limit=HISTORY_LIMIT):
             (chat_id, limit),
         ).fetchall()
     return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+
+def get_summary(chat_id):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT text FROM summary WHERE chat_id=?", (chat_id,)
+        ).fetchone()
+    return row["text"] if row else ""
+
+
+def compact_history(chat_id, keep=24):
+    """Eski xabarlarni bitta xulosaga jamlaydi — uzoq suhbatda kontekst shishmasin."""
+    try:
+        with db() as conn:
+            total = conn.execute(
+                "SELECT COUNT(*) AS c FROM history WHERE chat_id=?", (chat_id,)
+            ).fetchone()["c"]
+            if total <= keep * 2:
+                return
+            rows = conn.execute(
+                "SELECT id, role, content FROM history WHERE chat_id=? ORDER BY id ASC LIMIT ?",
+                (chat_id, total - keep),
+            ).fetchall()
+        if not rows:
+            return
+        old = get_summary(chat_id)
+        chunk = "\n".join(f"{r['role']}: {r['content'][:400]}" for r in rows)
+        prompt = (
+            "Bu suhbatning eski qismi. Uni qisqa xulosaga jamla: muhim faktlar, qarorlar, "
+            "ochiq vazifalar, afzalliklar. 6-10 satr, ortiqcha gap yo'q.\n\n"
+            + (f"Oldingi xulosa:\n{old}\n\n" if old else "")
+            + "Suhbat:\n"
+            + chunk
+        )
+        kwargs = {}
+        if "deepseek" in BASE_URL:
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        resp = client.chat.completions.create(
+            model="deepseek-flash" if "deepseek" in BASE_URL else MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+            **kwargs,
+        )
+        text = (resp.choices[0].message.content or "").strip()
+        if not text:
+            return
+        last_id = rows[-1]["id"]
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO summary(chat_id,text,updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(chat_id) DO UPDATE SET text=excluded.text, updated_at=excluded.updated_at",
+                (chat_id, text[:3000], datetime.now(TZ).isoformat(timespec="seconds")),
+            )
+            conn.execute(
+                "DELETE FROM history WHERE chat_id=? AND id<=?", (chat_id, last_id)
+            )
+        print(f"compact: {len(rows)} xabar xulosaga jamlandi", flush=True)
+    except Exception as error:
+        print("compact xatosi:", error, flush=True)
 
 
 # ---------------------------------------------------------------- model tanlash
@@ -1074,6 +1138,113 @@ def deploy_now(project_id=None, environment_id=None, service_id=None):
     return f"Deploy xatosi: {_rw_err(j)}"
 
 
+DEPLOY_OK = "SUCCESS"
+DEPLOY_DONE = ("SUCCESS", "FAILED", "CRASHED", "REMOVED")
+
+
+def _deploy_list(limit=30, project_id=None, environment_id=None, service_id=None):
+    if not RW_TOKEN:
+        return [], "Railway ulanmagan."
+    ids, err = _dep_ids(project_id, environment_id, service_id)
+    if err:
+        return [], err
+    pid, eid, sid = ids
+    j = _rw(
+        "query($p:String!,$e:String!,$s:String!,$n:Int!){deployments(first:$n,"
+        "input:{projectId:$p,environmentId:$e,serviceId:$s}){edges{node{id status createdAt}}}}",
+        {"p": pid, "e": eid, "s": sid, "n": int(limit)},
+    )
+    edges = ((j.get("data") or {}).get("deployments") or {}).get("edges") or []
+    return [e.get("node") or {} for e in edges], None
+
+
+def deploy_history(limit=10, project_id=None, environment_id=None, service_id=None):
+    items, err = _deploy_list(limit, project_id, environment_id, service_id)
+    if err:
+        return err
+    if not items:
+        return "Deploy tarixi bo'sh."
+    return "\n".join(
+        f"{str(d.get('createdAt') or '')[:16]}  {d.get('status')}  {str(d.get('id'))[:8]}"
+        for d in items
+    )
+
+
+def deploy_watch(wait=120, project_id=None, environment_id=None, service_id=None):
+    """Deploy tugashini kutadi; xato bo'lsa oxirgi loglarni qaytaradi."""
+    if not RW_TOKEN:
+        return "Railway ulanmagan."
+    ids, err = _dep_ids(project_id, environment_id, service_id)
+    if err:
+        return err
+    pid, eid, sid = ids
+    try:
+        deadline = time.time() + max(10, min(int(wait or 120), 300))
+    except (TypeError, ValueError):
+        deadline = time.time() + 120
+    dep = {}
+    while True:
+        j = _rw(
+            "query($s:String!,$e:String!){serviceInstance(serviceId:$s,environmentId:$e)"
+            "{latestDeployment{id status createdAt}}}",
+            {"s": sid, "e": eid},
+        )
+        dep = ((j.get("data") or {}).get("serviceInstance") or {}).get(
+            "latestDeployment"
+        ) or {}
+        if not dep:
+            return f"Deploy topilmadi: {_rw_err(j)}"
+        if dep.get("status") in DEPLOY_DONE:
+            break
+        if time.time() >= deadline:
+            return (
+                f"Deploy hali tugamadi: {dep.get('status')} "
+                f"({str(dep.get('id'))[:8]}). Keyinroq deploy_watch bilan qayta tekshir."
+            )
+        time.sleep(5)
+
+    text = f"Deploy: {dep.get('status')} · {str(dep.get('createdAt') or '')[:16]}"
+    if dep.get("status") != DEPLOY_OK:
+        logs = (
+            _rw(
+                "query($d:String!){deploymentLogs(deploymentId:$d,limit:200){message}}",
+                {"d": dep["id"]},
+            )
+            .get("data", {})
+            .get("deploymentLogs", [])
+            or []
+        )
+        tail = [str(x.get("message") or "")[:180] for x in logs[-15:]]
+        if tail:
+            text += "\nOxirgi loglar:\n" + "\n".join(tail)
+        text += "\nIshlagan versiyaga qaytarish: deploy_back."
+    return text
+
+
+def deploy_back(project_id=None, environment_id=None, service_id=None):
+    """Oxirgi muvaffaqiyatli (joriydan oldingi) deployni qayta chiqaradi."""
+    items, err = _deploy_list(30, project_id, environment_id, service_id)
+    if err:
+        return err
+    if not items:
+        return "Deploy tarixi bo'sh."
+    latest = items[0]
+    older = next((d for d in items[1:] if d.get("status") == DEPLOY_OK), None)
+    if not older:
+        return "Orqaga qaytarish uchun oldingi muvaffaqiyatli deploy topilmadi."
+    j = _rw(
+        "mutation($id:String!){deploymentRedeploy(id:$id){id status}}",
+        {"id": older["id"]},
+    )
+    dep = (j.get("data") or {}).get("deploymentRedeploy")
+    if dep:
+        return (
+            f"Oldingi versiya qayta deploy qilinyapti: {str(older['id'])[:8]} "
+            f"({str(older.get('createdAt') or '')[:16]}). deploy_watch bilan kuzat."
+        )
+    return f"Qaytarish xatosi: {_rw_err(j)}"
+
+
 TOOLS = [
     {
         "type": "function",
@@ -1510,6 +1681,54 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "deploy_watch",
+            "description": (
+                "Deploy tugashini kutadi va natijani aytadi. Xato bo'lsa oxirgi loglarni ko'rsatadi. "
+                "Kod o'zgartirib push qilgandan keyin shu bilan tekshir."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "wait": {"type": "integer", "description": "kutish sekundi, 10-300"},
+                    "project_id": {"type": "string"},
+                    "environment_id": {"type": "string"},
+                    "service_id": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "deploy_back",
+            "description": (
+                "Oxirgi ishlagan versiyani qayta deploy qilish (rollback). "
+                "Yangi deploy buzilsa va tuzatish shoshilinch bo'lsa ishlat."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "environment_id": {"type": "string"},
+                    "service_id": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "deploy_history",
+            "description": "Oxirgi deploylar tarixi: vaqt, holat, id.",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "description": "1-30"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "set_model",
             "description": "Javob beradigan modelni almashtirish: flash (arzon, tez) yoki pro (kuchli, qimmatroq).",
             "parameters": {
@@ -1663,6 +1882,21 @@ def run_tool(name, args, chat_id, user_id):
         )
     if name == "deploy_now":
         return deploy_now(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
+    if name == "deploy_watch":
+        return deploy_watch(
+            args.get("wait") or 120,
+            args.get("project_id"), args.get("environment_id"), args.get("service_id"),
+        )
+    if name == "deploy_back":
+        return deploy_back(
+            args.get("project_id"), args.get("environment_id"), args.get("service_id")
+        )
+    if name == "deploy_history":
+        try:
+            lim = int(args.get("limit") or 10)
+        except (TypeError, ValueError):
+            lim = 10
+        return deploy_history(max(1, min(lim, 30)))
     if name == "set_model":
         return set_model(chat_id, args.get("model", ""))
     return (
@@ -1700,7 +1934,7 @@ Qoidalar:
 - Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma.
 - Senda GitHub va Railway'ga to'liq kirish bor: repo_list, repo_search, repo_read, repo_write,
   gh_repos, gh_create, rw_projects, rw_tree, rw_create_project, rw_set_vars, rw_domains,
-  deploy_status, deploy_logs, deploy_now.
+  deploy_status, deploy_logs, deploy_now, deploy_watch, deploy_back, deploy_history.
 - Ega ruxsat bergan: istalgan repo va istalgan Railway loyihasi bilan ishlash mumkin,
   yangi loyihalar ham yaratish mumkin. "Boshqa loyihalarga tegma" degan eski qoida BEKOR.
 - Sayt va domenlar bilan ishlash: site_check (DNS, HTTP, SSL, domen muddati), dns_lookup
@@ -1723,7 +1957,14 @@ Qoidalar:
 - env o'zgaruvchi qo'yilganini tekshirish: env_get("NOM") — qiymatni ko'rsatmaydi,
   faqat o'rnatilgan/o'rnatilmaganini aytadi.
 - Har qanday kod o'zgarishidan keyin deploydan OLDIN py_check bilan sintaksisni tekshir.
-- Deploy'ni faqat ega so'raganda yoki o'z tuzatishingni tekshirish uchun ishlat, va natijani ayt."""
+- Deploy'ni faqat ega so'raganda yoki o'z tuzatishingni tekshirish uchun ishlat, va natijani ayt.
+- O'ZINI TUZATISH: kod push qilib deploy boshlangach deploy_watch bilan tugashini kut.
+  Agar FAILED/CRASHED bo'lsa — loglardan xatoni top, repo_edit bilan tuzat, py_check,
+  yana deploy — ko'pi bilan 2 urinish. Ikkinchisida ham buzilsa deploy_back bilan
+  oxirgi ishlagan versiyaga qaytar va egaga aniq ayt: nima buzildi, nima qaytarildi.
+  "Qotib qoldim" deb qo'ya qo'yma — har doim keyingi aniq qadam bo'lsin.
+- Uzoq suhbat tarixi avtomatik xulosaga jamlanadi; faktlarni faqat xotiradan emas,
+  suhbat xulosasidan ham hisobga ol."""
 
 
 def system_prompt(user_id, user_text=""):
@@ -1742,6 +1983,7 @@ def system_prompt(user_id, user_text=""):
 CODE_TOOLS = {
     "repo_write", "gh_create", "rw_create_project", "rw_set_vars", "deploy_now",
     "repo_read", "repo_search", "repo_list", "deploy_status", "deploy_logs", "rw_domains",
+    "deploy_watch", "deploy_back", "deploy_history", "repo_edit", "py_check",
 }
 CODE_WORDS = (
     "kod", "deploy", "xato", "error", "bug", "tuzat", "tekshir", "check", "funksiya",
@@ -1750,7 +1992,8 @@ CODE_WORDS = (
 
 
 def needs_verify(used, text):
-    if used & {"repo_write", "gh_create", "rw_create_project", "rw_set_vars", "deploy_now"}:
+    if used & {"repo_write", "gh_create", "rw_create_project", "rw_set_vars",
+               "deploy_now", "deploy_back"}:
         return True
     t = (text or "").lower()
     return any(w in t for w in CODE_WORDS)
@@ -1794,7 +2037,11 @@ def verify_answer(question, answer, used, model):
 
 
 def ask_ai(chat_id, user_id, user_text, content=None, status=None):
-    messages = [{"role": "system", "content": system_prompt(user_id, user_text)}]
+    system = system_prompt(user_id, user_text)
+    summary = get_summary(chat_id)
+    if summary:
+        system += "\n\nOldingi suhbat xulosasi:\n" + summary
+    messages = [{"role": "system", "content": system}]
     messages += recent_history(chat_id)
     messages.append({"role": "user", "content": content or user_text})
 
@@ -1814,13 +2061,21 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         if "deepseek" in BASE_URL:
             # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq javob
             kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
-        try:
-            resp = client.chat.completions.create(
-                model=model, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
-            )
-        except Exception as error:
-            err = f"{type(error).__name__}: {str(error)[:200]}"
-            print("LLM xatosi:", err, flush=True)
+        resp = None
+        last_error = None
+        for attempt in range(3):
+            try:
+                resp = client.chat.completions.create(
+                    model=model, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
+                )
+                break
+            except Exception as error:
+                last_error = error
+                print(f"LLM xatosi ({attempt + 1}/3):", type(error).__name__, str(error)[:200], flush=True)
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+        if resp is None:
+            err = f"{type(last_error).__name__}: {str(last_error)[:200]}"
             return "Model bilan bog'lanishda xato bo'ldi (" + err[:120] + "). Birozdan keyin qayta yuboring."
         msg = resp.choices[0].message
         if msg.tool_calls:
@@ -1940,6 +2195,9 @@ TOOL_LABELS = {
     "deploy_status": ("deploy holatini ko'ryapman", None),
     "deploy_logs": ("loglarni o'qiyapman", None),
     "deploy_now": ("deploy qilyapman", None),
+    "deploy_watch": ("deploy tugashini kutyapman", None),
+    "deploy_back": ("oldingi versiyaga qaytaryapman", None),
+    "deploy_history": ("deploy tarixini ko'ryapman", None),
     "set_model": ("modelni almashtiryapman", None),
 }
 
@@ -2097,6 +2355,7 @@ def on_text(message):
     if not user_text:
         return
     bot.send_chat_action(message.chat.id, "typing")
+    threading.Thread(target=compact_history, args=(message.chat.id,), daemon=True).start()
     update, close = make_status(message.chat.id)
     try:
         answer = ask_ai(message.chat.id, message.from_user.id, user_text, status=update)
