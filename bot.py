@@ -610,7 +610,7 @@ def on_document(message):
                 (caption + "\n\n" if caption else "")
                 + f"[Hujjat: {doc.file_name}]\n{text}"
             )
-            content = None
+            content = question
         answer = ask_ai(
             message.chat.id, message.from_user.id,
             f"[fayl] {doc.file_name}", content=content, status=update,
