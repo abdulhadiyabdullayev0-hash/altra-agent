@@ -2483,6 +2483,7 @@ if __name__ == "__main__":
     seed_facts()
     migrate_facts()
     threading.Thread(target=reminder_loop, daemon=True).start()
+    register_menu()
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}")
     while True:
         try:
