@@ -92,6 +92,10 @@ def init_db():
                 status TEXT NOT NULL DEFAULT 'open',
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(reminders)")]
@@ -130,6 +134,37 @@ def recent_history(chat_id, limit=HISTORY_LIMIT):
             (chat_id, limit),
         ).fetchall()
     return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+
+# ---------------------------------------------------------------- model tanlash
+MODEL_ALIASES = {
+    "flash": "deepseek-flash",
+    "pro": "deepseek-v4-pro",
+    "deepseek-flash": "deepseek-flash",
+    "deepseek-v4-pro": "deepseek-v4-pro",
+}
+
+
+def get_model(chat_id):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key=?", (f"model:{chat_id}",)
+        ).fetchone()
+    return row["value"] if row else MODEL
+
+
+def set_model(chat_id, name):
+    name = (name or "").strip().lower()
+    model = MODEL_ALIASES.get(name)
+    if not model:
+        return "Modellar: `flash` (arzon, tez) yoki `pro` (kuchli, qimmatroq). Masalan: /model pro"
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (f"model:{chat_id}", model),
+        )
+    return f"Model almashtirildi: {model}"
 
 
 # ---------------------------------------------------------------- memory (fayl + indeks)
@@ -622,6 +657,18 @@ TOOLS = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_model",
+            "description": "Javob beradigan modelni almashtirish: flash (arzon, tez) yoki pro (kuchli, qimmatroq).",
+            "parameters": {
+                "type": "object",
+                "properties": {"model": {"type": "string", "enum": ["flash", "pro"]}},
+                "required": ["model"],
+            },
+        },
+    },
 ]
 
 
@@ -698,6 +745,8 @@ def run_tool(name, args, chat_id, user_id):
         return deploy_logs(int(args.get("lines", 25) or 25))
     if name == "deploy_now":
         return deploy_now()
+    if name == "set_model":
+        return set_model(chat_id, args.get("model", ""))
     return "Noma'lum vosita."
 
 
@@ -725,6 +774,7 @@ Qoidalar:
 - Fakt o'ylab topma. Bilmasang — web_search bilan tekshir, topilmasa "bilmayman" de.
 - Ega haqida yangi doimiy fakt (loyiha, reja, odat, afzallik) — remember bilan yoz.
 - Eslatma so'rasa yoki vaqt aytsa — set_reminder bilan qo'y, vaqtni so'rab ovora qilma.
+- «Flash'ga o't», «kuchliroq modelda ishla» desa — set_model bilan almashtir va ayt.
 - Javob 3-6 jumla; uzun ro'yxat faqat hisobot/cheklist so'ralganda.
 - Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma.
 - Senda o'z kodini ko'rish va o'zgartirish imkoni bor (repo_read, repo_write) va deploy
@@ -755,7 +805,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     has_image = isinstance(content, list) and any(
         p.get("type") == "image_url" for p in content
     )
-    model = VISION_MODEL if has_image else MODEL
+    model = VISION_MODEL if has_image else get_model(chat_id)
 
     for _ in range(4):
         if status:
@@ -866,7 +916,8 @@ def cmd_start(message):
         "Nima qila olaman: internetdan qidirish, rasm va PDF/hujjatlarni o'qish, "
         "xotira (faktlarni eslab qolaman), oddiy va takrorlanuvchi eslatmalar "
         "(«har kuni 9:00»), vazifalar ro'yxati, havolalarni ochish.\n\n"
-        "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar.\n\n"
+        "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar, "
+        "/model flash|pro — modelni almashtirish.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
     )
@@ -891,6 +942,21 @@ def cmd_todo(message):
     if not is_owner(message):
         return
     bot.reply_to(message, run_tool("list_tasks", {}, message.chat.id, message.from_user.id))
+
+
+@bot.message_handler(commands=["model"])
+def cmd_model(message):
+    if not is_owner(message):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 1:
+        bot.reply_to(
+            message,
+            f"Hozirgi model: `{get_model(message.chat.id)}`\n\n"
+            "Almashtirish: `/model flash` (arzon, tez) yoki `/model pro` (kuchli).",
+        )
+        return
+    bot.reply_to(message, set_model(message.chat.id, parts[1]))
 
 
 @bot.message_handler(func=lambda m: True, content_types=["text"])
