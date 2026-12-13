@@ -2304,7 +2304,7 @@ def cmd_start(message):
         "xotira (faktlarni eslab qolaman), oddiy va takrorlanuvchi eslatmalar "
         "(«har kuni 9:00»), vazifalar ro'yxati, havolalarni ochish.\n\n"
         "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar, "
-        "/model flash|pro — modelni almashtirish.\n\n"
+        "/model flash|pro — modelni almashtirish, /menu — menyuni yangilash.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
     )
