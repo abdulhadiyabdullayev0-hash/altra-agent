@@ -2450,6 +2450,33 @@ def on_voice(message):
 
 
 # ---------------------------------------------------------------- main
+MENU_COMMANDS = [
+    ("start", "Boshlash / yordam"),
+    ("facts", "Xotira"),
+    ("reminders", "Eslatmalar"),
+    ("todo", "Vazifalar"),
+    ("model", "Modelni almashtirish"),
+]
+
+
+def register_menu():
+    """Telegram'dagi chap pastki menu tugmasini ro'yxatga olish."""
+    try:
+        from telebot.types import BotCommand
+        bot.set_my_commands([BotCommand(c, d) for c, d in MENU_COMMANDS])
+        print("menu: buyruqlar ro'yxatga olindi", flush=True)
+    except Exception as error:
+        print("menu error:", type(error).__name__, str(error)[:200], flush=True)
+
+
+@bot.message_handler(commands=["menu"])
+def cmd_menu(message):
+    if not is_owner(message):
+        return
+    register_menu()
+    bot.reply_to(message, "Menyu yangilandi — pastdagi tugmani bosing.")
+
+
 if __name__ == "__main__":
     init_db()
     mem_init()
