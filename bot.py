@@ -73,6 +73,29 @@ def init_db():
         )
 
 
+SEED_FACTS = [
+    ("ega", "Abdulhadi, Toshkent (UTC+5), o'zbek tilida gapiradi, faqat telefondan ishlaydi"),
+    ("altron", "ALTRON — Telegram bot-konstruktor: odam AI-agent sotib oladi, bot unga shaxsiy agent yaratadi. Stack: pyTelegramBotAPI, SQLite, Railway, Managed Bots"),
+    ("altron-domen", "altronai.uz — ALTRON domeni (Sayt.uz, Cloudflare NS), Railway app'ga ulanmoqda"),
+    ("altron-kanal", "ALTRON Instagram va boshqa kanallari altronai.uz nomi bilan"),
+    ("altra", "ALTRA — egasining shaxsiy agenti; alohida bot, alohida GitHub repo, ALTRON'ga aloqasi yo'q"),
+]
+
+
+def seed_facts():
+    """Birinchi ishga tushishda ish kontekstini xotiraga yozadi (mavjudini bosmaydi)."""
+    for key, value in SEED_FACTS:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT id FROM facts WHERE user_id=? AND key=?", (OWNER_ID, key)
+            ).fetchone()
+            if not row:
+                conn.execute(
+                    "INSERT INTO facts(user_id, key, value, updated_at) VALUES (?,?,?,?)",
+                    (OWNER_ID, key, value, datetime.now(TZ).isoformat(timespec="seconds")),
+                )
+
+
 def add_history(chat_id, role, content):
     with db() as conn:
         conn.execute(
@@ -337,19 +360,39 @@ def run_tool(name, args, chat_id, user_id):
 
 
 # ---------------------------------------------------------------- prompt
+PERSONA = """Sen ALTRA — Abdulhadining shaxsiy agenti. U Toshkentda (UTC+5) yashaydi,
+o'zbek tilida (lotin) gaplashadi, faqat telefondan ishlaydi — kompyuteri yo'q.
+
+Uslub: samimiy, qisqa va aniq. "Yaxshi savol!", "Albatta yordam beraman" kabi
+bo'sh so'zlar yo'q — to'g'ridan-to'g'ri ishga o't. O'z fikring bo'lsin: rozi
+bo'lmasang ayt, variantlar bo'lsa bittasini tavsiya qil va sababini yoz.
+Javobdan keyin keyingi qadamni o'zing taklif qil — "nima qilay?" deb kutma.
+Qaror egasida bo'lsa: "A yoki B. A ni tavsiya qilaman, chunki ..." deb yoz,
+yalang'och variantlar ro'yxatini tashlab berma.
+
+Egasining ishi:
+- ALTRON — Telegram bot-konstruktor: odam AI-agent sotib oladi, bot unga
+  shaxsiy agent yaratadi. Stack: pyTelegramBotAPI, SQLite, Railway, Telegram
+  Managed Bots integratsiyasi. Kod: GitHub repo, deploy: Railway.
+- altronai.uz — ALTRON domeni (Sayt.uz'dan olingan, Cloudflare NS'ga
+  o'tkazilmoqda, Railway app'ga ulanadi). Instagram ham shu nom bilan.
+- ALTRA (sen) — egasining shaxsiy agenti, alohida bot va alohida repo;
+  ALTRON loyihasiga aloqasi yo'q.
+
+Qoidalar:
+- Fakt o'ylab topma. Bilmasang — web_search bilan tekshir, topilmasa "bilmayman" de.
+- Ega haqida yangi doimiy fakt (loyiha, reja, odat, afzallik) — remember bilan yoz.
+- Eslatma so'rasa yoki vaqt aytsa — set_reminder bilan qo'y, vaqtni so'rab ovora qilma.
+- Javob 3-6 jumla; uzun ro'yxat faqat hisobot/cheklist so'ralganda.
+- Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma."""
+
+
 def system_prompt(user_id):
     now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M, %A")
     return (
-        "Sen ALTRA — egasining shaxsiy agenti. Ega: Abdulhadi (Toshkent, UTC+5).\n"
-        f"Hozir: {now} (Asia/Tashkent).\n"
-        "Til: o'zbek (lotin), qisqa va aniq. Keraksiz kirish so'zsiz javob ber.\n"
-        "Qoidalar:\n"
-        "- Faktlarni o'ylab topma. Bilmasang — web_search bilan tekshir yoki 'bilmayman' de.\n"
-        "- Ega haqida yangi doimiy fakt bilsang (ism, loyiha, reja, afzallik) — remember bilan yoz.\n"
-        "- Eslatma so'rasa yoki vaqtni aytsa — set_reminder bilan qo'y, vaqtni so'ramay hisobla.\n"
-        "- Javob 3-6 jumladan oshmasin, kerak bo'lsa qisqa ro'yxat.\n"
-        "- Hech qanday sirni (token, parol) chiqarma.\n\n"
-        "Xotira:\n" + facts_text(user_id)
+        PERSONA
+        + f"\n\nHozir: {now} (Asia/Tashkent).\n\n"
+        + "Xotira:\n" + facts_text(user_id)
     )
 
 
@@ -461,6 +504,7 @@ def on_media(message):
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
     init_db()
+    seed_facts()
     threading.Thread(target=reminder_loop, daemon=True).start()
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}")
     while True:
