@@ -414,12 +414,13 @@ def _gh_headers():
     return {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
 
 
-def repo_read(path):
+def repo_read(path, start=None, end=None):
+    """Faylni satr raqamlari bilan o'qish. start/end — 1 dan boshlanadigan satrlar."""
     if not GH_TOKEN:
         return "GitHub ulanmagan."
     r = requests.get(_gh_url(path), headers=_gh_headers(), timeout=30)
     if r.status_code == 404:
-        return f"Fayl topilmadi: {path}"
+        return f"Fayl topilmadi: {path}. repo_list bilan papkani ko'ring."
     if r.status_code != 200:
         return f"GitHub xatosi: {r.status_code}"
     data = r.json()
@@ -427,14 +428,92 @@ def repo_read(path):
         return "\n".join(f"{x['type']}: {x['path']}" for x in data) or "Bo'sh papka."
     if data.get("type") != "file":
         return "Bu fayl emas."
-    return base64.b64decode(data["content"]).decode("utf-8", errors="replace")[:12000]
+    text = base64.b64decode(data["content"]).decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    total = len(lines)
+    a = max(1, int(start or 1))
+    b = min(total, int(end or total))
+    chunk = "\n".join(f"{i:4d}| {lines[i-1]}" for i in range(a, b + 1))
+    head = f"[{path}: {a}-{b} / jami {total} satr]\n"
+    if len(chunk) > 14000:
+        return head + chunk[:14000] + "\n... (qisqartirildi — start/end bilan bo'lib o'qing)"
+    return head + chunk
 
 
-def repo_write(path, content, message="update"):
+def repo_list(path=""):
+    """Repo daraxtini ko'rish — papkalar va fayllar, hajmi bilan."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    r = requests.get(
+        f"https://api.github.com/repos/{GH_REPO}/git/trees/HEAD?recursive=1",
+        headers=_gh_headers(),
+        timeout=30,
+    )
+    if r.status_code != 200:
+        return f"GitHub xatosi: {r.status_code}"
+    prefix = path.strip("/")
+    items = [x for x in r.json().get("tree", []) if x["type"] == "blob"]
+    if prefix:
+        items = [x for x in items if x["path"].startswith(prefix + "/")]
+    if not items:
+        return f"Bo'sh: {path or 'repo'}"
+    rows = [f"{x['path']}  ({x.get('size', 0)} B)" for x in items[:200]]
+    tail = f"\n... yana {len(items)-200} ta" if len(items) > 200 else ""
+    return "Repo fayllari:\n" + "\n".join(rows) + tail
+
+
+def repo_search(query):
+    """Repo fayllari ichidan matn qidirish (satr raqamlari bilan)."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    q = (query or "").strip().lower()
+    if not q:
+        return "So'rov bo'sh."
+    r = requests.get(
+        f"https://api.github.com/repos/{GH_REPO}/git/trees/HEAD?recursive=1",
+        headers=_gh_headers(),
+        timeout=30,
+    )
+    if r.status_code != 200:
+        return f"GitHub xatosi: {r.status_code}"
+    blobs = [
+        x for x in r.json().get("tree", [])
+        if x["type"] == "blob" and x.get("size", 0) < 300000
+    ]
+    out, hits = [], 0
+    for f in blobs[:40]:
+        fr = requests.get(
+            f"https://raw.githubusercontent.com/{GH_REPO}/HEAD/{f['path']}",
+            timeout=30,
+        )
+        if fr.status_code != 200:
+            continue
+        for i, line in enumerate(fr.text.splitlines(), 1):
+            if q in line.lower():
+                out.append(f"{f['path']}:{i}: {line.strip()[:200]}")
+                hits += 1
+                break  # fayl bo'yicha birinchi moslik yetarli
+        if hits >= 15:
+            break
+    return "\n".join(out) if out else f"Topilmadi: {query}"
+
+
+def repo_write(path, content, message="update", replace_all=False):
     if not GH_TOKEN:
         return "GitHub ulanmagan."
     get = requests.get(_gh_url(path), headers=_gh_headers(), timeout=30)
     sha = get.json().get("sha") if get.status_code == 200 else None
+    if sha and not replace_all:
+        try:
+            old = base64.b64decode(get.json().get("content", "")).decode("utf-8", "replace")
+        except Exception:
+            old = ""
+        if old and len(content) < len(old) * 0.6:
+            return (
+                f"TO'XTATILDI: yangi fayl eskisidan ancha kichik ({len(content)} vs {len(old)} belgi) — "
+                "butun faylni o'qimasdan yozayotgandek. Avval repo_read bilan to'liq faylni o'qing, "
+                "keyin to'liq yangi versiyani yozing. Haqiqatan qisqartirish kerak bo'lsa — replace_all=true."
+            )
     payload = {"message": message, "content": base64.b64encode(content.encode()).decode()}
     if sha:
         payload["sha"] = sha
@@ -606,11 +685,38 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "repo_read",
-            "description": "O'z GitHub repo'dan faylni yoki papka ro'yxatini o'qish (faqat altra-agent).",
+            "description": "O'z GitHub repo'dan faylni satr raqamlari bilan o'qish yoki papka ro'yxatini ko'rish. Katta fayl uchun start/end bilan bo'lib o'qing.",
             "parameters": {
                 "type": "object",
-                "properties": {"path": {"type": "string"}},
+                "properties": {
+                    "path": {"type": "string"},
+                    "start": {"type": "integer", "description": "boshlanish satri (1 dan)"},
+                    "end": {"type": "integer", "description": "oxirgi satr"},
+                },
                 "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_list",
+            "description": "Repo'dagi barcha fayllarni ro'yxat bilan ko'rish. Kod izlashda birinchi qadam.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "papka, bo'sh — butun repo"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_search",
+            "description": "Repo ichidan matn/kod bo'yicha qidirish (funksiya nomi, xato matni, kalit so'z).",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
             },
         },
     },
@@ -623,8 +729,9 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
-                    "content": {"type": "string"},
+                    "content": {"type": "string", "description": "faylning TO'LIQ yangi mazmuni"},
                     "message": {"type": "string"},
+                    "replace_all": {"type": "boolean", "description": "ataylab qisqartirayotganda true"},
                 },
                 "required": ["path", "content"],
             },
@@ -733,12 +840,21 @@ def run_tool(name, args, chat_id, user_id):
             )
         return "Bajarildi deb belgilandi." if cur.rowcount else "Bunday vazifa topilmadi."
     if name == "repo_read":
-        return repo_read(args.get("path", ""))
+        return repo_read(args.get("path", ""), args.get("start"), args.get("end"))
+    if name == "repo_list":
+        return repo_list(args.get("path", ""))
+    if name == "repo_search":
+        return repo_search(args.get("query", ""))
     if name == "repo_write":
         path = args.get("path", "")
         if ".." in path or path.startswith("/"):
             return "Yo'l noto'g'ri."
-        return repo_write(path, args.get("content", ""), args.get("message", "altra: update"))
+        return repo_write(
+            path,
+            args.get("content", ""),
+            args.get("message", "altra: update"),
+            bool(args.get("replace_all")),
+        )
     if name == "deploy_status":
         return deploy_status()
     if name == "deploy_logs":
@@ -777,11 +893,18 @@ Qoidalar:
 - «Flash'ga o't», «kuchliroq modelda ishla» desa — set_model bilan almashtir va ayt.
 - Javob 3-6 jumla; uzun ro'yxat faqat hisobot/cheklist so'ralganda.
 - Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma.
-- Senda o'z kodini ko'rish va o'zgartirish imkoni bor (repo_read, repo_write) va deploy
-  holatini tekshirish (deploy_status, deploy_logs, deploy_now). Faqat o'z repong va
-  o'z Railway loyihang — boshqa loyihalarga tega olmaysan.
-- Kod yozishdan oldin mavjud faylni repo_read bilan o'qi. Deploy'ni faqat ega so'raganda
-  yoki o'z tuzatishingni tekshirish uchun ishlat, va natijani ayt."""
+- Senda o'z kodini ko'rish va o'zgartirish imkoni bor (repo_list, repo_search, repo_read,
+  repo_write) va deploy holatini tekshirish (deploy_status, deploy_logs, deploy_now).
+  Faqat o'z repong va o'z Railway loyihang — boshqa loyihalarga tega olmaysan.
+- KOD BILAN ISHLASH TARTIBI (bulardan chetga chiqma):
+  1) repo_list — fayllar tuzilishini ko'r.
+  2) repo_search — kerakli funksiya/xato matnini izla, taxmin qilib yo'l yozma.
+  3) repo_read — faqat kerakli faylni va satr oralig'ini o'qi (start/end).
+  4) javob yoki o'zgarishdan oldin o'qiganingni ko'rsatib, nima qilayotganini ayt.
+  Kod vazifasida modelni pro qilish foydali: set_model('pro').
+- repo_write faqat faylning TO'LIQ yangi mazmunini oladi — qismini emas. To'liq o'qimasang,
+  yozma; aks holda fayl buziladi (bot buni bloklaydi).
+- Deploy'ni faqat ega so'raganda yoki o'z tuzatishingni tekshirish uchun ishlat, va natijani ayt."""
 
 
 def system_prompt(user_id, user_text=""):
