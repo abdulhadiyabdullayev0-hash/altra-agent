@@ -70,11 +70,22 @@ def init_db():
                 chat_id INTEGER NOT NULL,
                 text TEXT NOT NULL,
                 due_ts INTEGER NOT NULL,
+                repeat TEXT NOT NULL DEFAULT '',
                 sent INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
                 created_at TEXT NOT NULL
             );
             """
         )
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(reminders)")]
+        if "repeat" not in cols:
+            conn.execute("ALTER TABLE reminders ADD COLUMN repeat TEXT NOT NULL DEFAULT ''")
 
 
 SEED_FACTS = [
@@ -223,24 +234,44 @@ def migrate_facts():
 WHEN_RE = re.compile(r"(\d+)\s*(s|m|h|d|min|minut|soat|kun|sekund)", re.I)
 
 
+WEEKDAYS = {
+    "dushanba": 0, "seshanba": 1, "chorshanba": 2, "payshanba": 3,
+    "juma": 4, "shanba": 5, "yakshanba": 6,
+}
+
+
 def parse_when(text):
-    """'10m', '2 soat', 'tomorrow 09:00', '09:30' -> unix ts (Toshkent)."""
+    """'10m', '2 soat', 'ertaga 09:00', '09:30', 'har kuni 09:00' -> (ts, repeat)."""
     now = datetime.now(TZ)
     text = text.strip().lower()
+    m = re.match(r"har kuni\s+(\d{1,2}):(\d{2})", text)
+    if m:
+        target = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0)
+        if target <= now:
+            target += timedelta(days=1)
+        return int(target.timestamp()), "daily"
+    m = re.match(r"har\s+(\w+)\s+(\d{1,2}):(\d{2})", text)
+    if m and m.group(1) in WEEKDAYS:
+        target = now.replace(hour=int(m.group(2)), minute=int(m.group(3)), second=0)
+        days = (WEEKDAYS[m.group(1)] - now.weekday()) % 7
+        target += timedelta(days=days)
+        if target <= now:
+            target += timedelta(days=7)
+        return int(target.timestamp()), "weekly"
     if text in ("ertaga", "tomorrow"):
-        return int((now + timedelta(days=1)).replace(hour=9, minute=0).timestamp())
+        return int((now + timedelta(days=1)).replace(hour=9, minute=0).timestamp()), ""
     m = re.match(r"ertaga\s+(\d{1,2}):(\d{2})", text)
     if m:
         target = (now + timedelta(days=1)).replace(
             hour=int(m.group(1)), minute=int(m.group(2)), second=0
         )
-        return int(target.timestamp())
+        return int(target.timestamp()), ""
     m = re.match(r"^(\d{1,2}):(\d{2})$", text)
     if m:
         target = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0)
         if target <= now:
             target += timedelta(days=1)
-        return int(target.timestamp())
+        return int(target.timestamp()), ""
     m = WHEN_RE.search(text)
     if m:
         amount = int(m.group(1))
@@ -249,15 +280,15 @@ def parse_when(text):
             "s": 1, "sekund": 1, "m": 60, "min": 60, "minut": 60,
             "h": 3600, "soat": 3600, "d": 86400, "kun": 86400,
         }[unit]
-        return int((now + timedelta(seconds=amount * seconds)).timestamp())
+        return int((now + timedelta(seconds=amount * seconds)).timestamp()), ""
     return None
 
 
-def add_reminder(chat_id, text, due_ts):
+def add_reminder(chat_id, text, due_ts, repeat=""):
     with db() as conn:
         conn.execute(
-            "INSERT INTO reminders(chat_id, text, due_ts, created_at) VALUES (?,?,?,?)",
-            (chat_id, text, due_ts, datetime.now(TZ).isoformat(timespec="seconds")),
+            "INSERT INTO reminders(chat_id, text, due_ts, repeat, created_at) VALUES (?,?,?,?,?)",
+            (chat_id, text, due_ts, repeat, datetime.now(TZ).isoformat(timespec="seconds")),
         )
 
 
@@ -267,7 +298,7 @@ def reminder_loop():
             now_ts = int(time.time())
             with db() as conn:
                 rows = conn.execute(
-                    "SELECT id, chat_id, text FROM reminders WHERE sent=0 AND due_ts<=?",
+                    "SELECT id, chat_id, text, due_ts, repeat FROM reminders WHERE sent=0 AND due_ts<=?",
                     (now_ts,),
                 ).fetchall()
                 for r in rows:
@@ -275,7 +306,18 @@ def reminder_loop():
                         bot.send_message(r["chat_id"], f"⏰ *Eslatma:* {r['text']}")
                     except Exception as error:
                         print("eslatma yuborilmadi:", error)
-                    conn.execute("UPDATE reminders SET sent=1 WHERE id=?", (r["id"],))
+                    if r["repeat"] == "daily":
+                        nxt = r["due_ts"] + 86400
+                        while nxt <= now_ts:
+                            nxt += 86400
+                        conn.execute("UPDATE reminders SET due_ts=? WHERE id=?", (nxt, r["id"]))
+                    elif r["repeat"] == "weekly":
+                        nxt = r["due_ts"] + 7 * 86400
+                        while nxt <= now_ts:
+                            nxt += 7 * 86400
+                        conn.execute("UPDATE reminders SET due_ts=? WHERE id=?", (nxt, r["id"]))
+                    else:
+                        conn.execute("UPDATE reminders SET sent=1 WHERE id=?", (r["id"],))
         except Exception as error:
             print("reminder loop:", error)
         time.sleep(20)
@@ -373,7 +415,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "set_reminder",
-            "description": "Eslatma qo'yish. when: '10m', '2 soat', '09:30', 'ertaga 09:00'.",
+            "description": (
+                "Eslatma qo'yish. when: '10m', '2 soat', '09:30', 'ertaga 09:00', "
+                "'har kuni 09:00', 'har dushanba 10:00'."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -392,6 +437,38 @@ TOOLS = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_task",
+            "description": "Vazifalar ro'yxatiga band qo'shish (eslatmadan farqi: aniq vaqti yo'q).",
+            "parameters": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_tasks",
+            "description": "Ochiq vazifalar ro'yxati.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "done_task",
+            "description": "Vazifani bajarilgan deb belgilash (id bo'yicha).",
+            "parameters": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}},
+                "required": ["id"],
+            },
+        },
+    },
 ]
 
 
@@ -406,24 +483,55 @@ def run_tool(name, args, chat_id, user_id):
     if name == "recall":
         return search_facts(args.get("query", ""))
     if name == "set_reminder":
-        due = parse_when(args.get("when", ""))
-        if not due:
-            return "Vaqtni tushunmadim. '10m', '2 soat', '09:30', 'ertaga 09:00' formatida yozing."
-        add_reminder(chat_id, args.get("text", ""), due)
+        parsed = parse_when(args.get("when", ""))
+        if not parsed:
+            return (
+                "Vaqtni tushunmadim. '10m', '2 soat', '09:30', 'ertaga 09:00', "
+                "'har kuni 09:00', 'har dushanba 10:00' formatida yozing."
+            )
+        due, repeat = parsed
+        add_reminder(chat_id, args.get("text", ""), due, repeat)
         local = datetime.fromtimestamp(due, TZ).strftime("%d.%m %H:%M")
-        return f"Eslatma qo'yildi: {local}"
+        tail = {"daily": " (har kuni)", "weekly": " (har hafta)"}.get(repeat, "")
+        return f"Eslatma qo'yildi: {local}{tail}"
     if name == "list_reminders":
         with db() as conn:
             rows = conn.execute(
-                "SELECT text, due_ts FROM reminders WHERE chat_id=? AND sent=0 ORDER BY due_ts LIMIT 20",
+                "SELECT text, due_ts, repeat FROM reminders WHERE chat_id=? AND sent=0"
+                " ORDER BY due_ts LIMIT 20",
                 (chat_id,),
             ).fetchall()
         if not rows:
             return "Kelgusi eslatmalar yo'q."
-        return "\n".join(
-            f"- {datetime.fromtimestamp(r['due_ts'], TZ).strftime('%d.%m %H:%M')} — {r['text']}"
-            for r in rows
-        )
+        out = []
+        for r in rows:
+            tail = {"daily": " · har kuni", "weekly": " · har hafta"}.get(r["repeat"], "")
+            local = datetime.fromtimestamp(r["due_ts"], TZ).strftime("%d.%m %H:%M")
+            out.append(f"- {local}{tail} — {r['text']}")
+        return "\n".join(out)
+    if name == "add_task":
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO tasks(chat_id, text, created_at) VALUES (?,?,?)",
+                (chat_id, args.get("text", ""), datetime.now(TZ).isoformat(timespec="seconds")),
+            )
+        return "Vazifa qo'shildi."
+    if name == "list_tasks":
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id, text FROM tasks WHERE chat_id=? AND status='open' ORDER BY id",
+                (chat_id,),
+            ).fetchall()
+        if not rows:
+            return "Ochiq vazifalar yo'q."
+        return "\n".join(f"{r['id']}. {r['text']}" for r in rows)
+    if name == "done_task":
+        with db() as conn:
+            cur = conn.execute(
+                "UPDATE tasks SET status='done' WHERE id=? AND chat_id=?",
+                (args.get("id", 0), chat_id),
+            )
+        return "Bajarildi deb belgilandi." if cur.rowcount else "Bunday vazifa topilmadi."
     return "Noma'lum vosita."
 
 
@@ -580,7 +688,9 @@ def cmd_start(message):
         message,
         "Salom. Men ALTRA — shaxsiy agentingiz.\n\n"
         "Nima qila olaman: internetdan qidirish, rasm va PDF/hujjatlarni o'qish, "
-        "xotira (faktlarni eslab qolaman), eslatmalar va havolalarni ochish.\n\n"
+        "xotira (faktlarni eslab qolaman), oddiy va takrorlanuvchi eslatmalar "
+        "(«har kuni 9:00»), vazifalar ro'yxati, havolalarni ochish.\n\n"
+        "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
     )
@@ -598,6 +708,13 @@ def cmd_reminders(message):
     if not is_owner(message):
         return
     bot.reply_to(message, run_tool("list_reminders", {}, message.chat.id, message.from_user.id))
+
+
+@bot.message_handler(commands=["todo", "tasks"])
+def cmd_todo(message):
+    if not is_owner(message):
+        return
+    bot.reply_to(message, run_tool("list_tasks", {}, message.chat.id, message.from_user.id))
 
 
 @bot.message_handler(func=lambda m: True, content_types=["text"])
