@@ -1809,7 +1809,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
 
     for _ in range(8):
         if status:
-            status("🧠 O'ylayapman...")
+            status("javobni o'ylayapman")
         kwargs = {}
         if "deepseek" in BASE_URL:
             # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq javob
@@ -1847,7 +1847,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                 except json.JSONDecodeError:
                     args = {}
                 if status:
-                    status(f"🔧 {tc.function.name}...")
+                    status(tool_label(tc.function.name, args))
                 used.add(tc.function.name)
                 sig = tc.function.name + "|" + (tc.function.arguments or "")
                 if sig == last_sig:
@@ -1871,7 +1871,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         # O'z-o'zini tekshirish: kod/deploy ishlarida va aniq faktli savollarda
         if revisions < 1 and not has_image and needs_verify(used, user_text):
             if status:
-                status("🔍 Tekshiryapman...")
+                status("javobni tekshiryapman")
             issue = verify_answer(user_text, answer, used, model)
             if issue:
                 revisions += 1
@@ -1906,22 +1906,99 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
 
 
 # ---------------------------------------------------------------- status
+TOOL_LABELS = {
+    "web_search": ("internetda qidiryapman", "query"),
+    "fetch_url": ("sahifani ochyapman", "url"),
+    "http_request": ("HTTP so'rov yuboryapman", "url"),
+    "remember": ("xotiraga yozyapman", None),
+    "recall": ("xotiradan qidiryapman", None),
+    "set_reminder": ("eslatma qo'yyapman", None),
+    "list_reminders": ("eslatmalarni ko'ryapman", None),
+    "add_task": ("vazifa qo'shyapman", None),
+    "list_tasks": ("vazifalarni ko'ryapman", None),
+    "done_task": ("vazifani yopyapman", None),
+    "cf_zones": ("Cloudflare zonalarini ko'ryapman", None),
+    "cf_dns_list": ("Cloudflare DNS'ni o'qiyapman", "zone"),
+    "cf_dns_set": ("Cloudflare DNS yozyapman", "name"),
+    "cf_dns_delete": ("Cloudflare DNS o'chiryapman", "name"),
+    "repo_read": ("kodni o'qiyapman", "path"),
+    "repo_list": ("repo tuzilmasini ko'ryapman", "path"),
+    "repo_search": ("kod ichidan qidiryapman", "query"),
+    "repo_write": ("faylni yozyapman", "path"),
+    "repo_edit": ("faylni tahrirlayapman", "path"),
+    "env_get": ("env'ni tekshiryapman", "name"),
+    "py_check": ("sintaksisni tekshiryapman", "path"),
+    "gh_repos": ("GitHub repolarni ko'ryapman", None),
+    "gh_create": ("GitHub repo yaratyapman", "name"),
+    "rw_projects": ("Railway loyihalarini ko'ryapman", None),
+    "rw_tree": ("Railway loyiha tuzilmasini ko'ryapman", None),
+    "rw_create_project": ("Railway loyiha yaratyapman", "name"),
+    "rw_set_vars": ("Railway env yozyapman", None),
+    "rw_domains": ("domenlarni tekshiryapman", None),
+    "site_check": ("saytni tekshiryapman", "target"),
+    "dns_lookup": ("DNS tekshiryapman", "domain"),
+    "deploy_status": ("deploy holatini ko'ryapman", None),
+    "deploy_logs": ("loglarni o'qiyapman", None),
+    "deploy_now": ("deploy qilyapman", None),
+    "set_model": ("modelni almashtiryapman", None),
+}
+
+
+def tool_label(name, args):
+    """Asbob nomini odam o'qiydigan qadamga aylantiradi."""
+    args = args or {}
+    label, key = TOOL_LABELS.get(name, (None, None))
+    if not label:
+        return f"ishlayapman: {name}"
+    value = str(args.get(key) or "").strip() if key else ""
+    if value:
+        value = " ".join(value.split())[:60]
+        return f"{label}: {value}"
+    return label
+
+
 def make_status(chat_id):
-    """Jonli status xabari: 'o'ylayapman' -> 'asbob ishlatyapman' -> o'chadi."""
+    """Jonli status xabari: qadam + taymer, ish tugagach o'chadi."""
+    state = {"label": "o'ylayapman", "start": time.time(), "closed": False}
     try:
-        msg = bot.send_message(chat_id, "⏳ O'ylayapman...")
+        msg = bot.send_message(chat_id, "🚩 Faoliyatlar\n● o'ylayapman\n⏱ 0s")
     except Exception:
         return (lambda _t: None), (lambda: None)
+    state["msg_id"] = msg.message_id
 
-    def update(text):
+    def render():
+        secs = int(time.time() - state["start"])
+        return f"🚩 Faoliyatlar\n● {state['label']}\n⏱ {secs}s"
+
+    last_edit = [0.0]
+
+    def paint(force=False):
+        if state["closed"]:
+            return
+        now = time.time()
+        if not force and now - last_edit[0] < 3:
+            return
+        last_edit[0] = now
         try:
-            bot.edit_message_text(text, chat_id, msg.message_id)
+            bot.edit_message_text(render(), chat_id, state["msg_id"])
         except Exception:
             pass
 
+    def update(label):
+        state["label"] = label
+        paint(force=True)
+
+    def ticker():
+        while not state["closed"]:
+            time.sleep(3)
+            paint()
+
+    threading.Thread(target=ticker, daemon=True).start()
+
     def close():
+        state["closed"] = True
         try:
-            bot.delete_message(chat_id, msg.message_id)
+            bot.delete_message(chat_id, state["msg_id"])
         except Exception:
             pass
 
