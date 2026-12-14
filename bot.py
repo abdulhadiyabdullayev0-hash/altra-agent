@@ -3015,6 +3015,7 @@ if __name__ == "__main__":
     seed_facts()
     migrate_facts()
     threading.Thread(target=reminder_loop, daemon=True).start()
+    threading.Thread(target=run_api_server, daemon=True).start()
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}")
     while True:
         try:
