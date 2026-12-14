@@ -2539,6 +2539,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     model = pick_model(chat_id, user_text, has_image)
     used = set()
     revisions = 0
+    leaks = 0
     last_sig = None
     repeats = 0
 
@@ -2613,7 +2614,29 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                 )
             continue
 
-        answer = clean_answer(msg.content) or "..."
+        raw = msg.content or ""
+        if has_tool_leak(raw):
+            # Model vosita chaqiruvini matn qilib chiqardi — bir marta qayta yozdiramiz
+            leaks += 1
+            print(f"tool-leak aniqlandi ({leaks})", flush=True)
+            if leaks >= 2:
+                messages.append({"role": "assistant", "content": raw})
+                messages.append({
+                    "role": "user",
+                    "content": "Vositalarni ishlatmasdan, mavjud ma'lumot bilan qisqa yakuniy javob yoz.",
+                })
+                break
+            messages.append({"role": "assistant", "content": raw})
+            messages.append({
+                "role": "user",
+                "content": (
+                    "Javobingda vosita chaqiruvi matn ko'rinishida chiqib ketdi (DSML/tool_calls). "
+                    "Bunday belgilarni yozma: vositalarni faqat haqiqiy chaqiruv bilan ishlat. "
+                    "Hozir foydalanuvchiga kerakli yakuniy javobni yoz — texnik belgilarsiz."
+                ),
+            })
+            continue
+        answer = clean_answer(raw) or "..."
         # O'z-o'zini tekshirish: kod/deploy ishlarida va aniq faktli savollarda
         if revisions < 1 and not has_image and needs_verify(used, user_text):
             if status:
@@ -2663,6 +2686,13 @@ def start_bg(name, fn):
     return thread
 
 
+BAD_MARK = re.compile(r"DSML|<\|?\s*invoke\b|tool_calls\s*>|<\s*\|", re.I)
+
+
+def has_tool_leak(text):
+    return bool(text) and bool(BAD_MARK.search(str(text)))
+
+
 def clean_answer(text):
     """Model vosita chaqiruvini matn ko'rinishida (DSML) chiqarib yuborsa — tozalaydi."""
     if not text:
@@ -2671,8 +2701,11 @@ def clean_answer(text):
     cut = re.search(r"\n\s*-{2,}\s*(?:tools?|tool_calls)\b", t, re.I)
     if cut:
         t = t[: cut.start()]
+    lines = [ln for ln in t.split("\n") if not re.search(r"DSML|</?invoke\b|tool_calls\s*>", ln, re.I)]
+    t = "\n".join(lines)
     t = re.sub(r"<\/?\|{1,2}\s*DSML[^>]*>", "", t)
     t = re.sub(r"<\|[^|\n]{0,60}\|>", "", t)
+    t = re.sub(r"<\s*\|\s*\|?[^\n]{0,60}?\|\s*>", "", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
     return t.strip()
 
