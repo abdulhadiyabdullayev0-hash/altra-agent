@@ -2658,11 +2658,17 @@ def route_tools(user_text, history, model):
     explicit = [tool["function"]["name"] for tool in TOOLS if tool["function"]["name"] in text]
     ordered = list(dict.fromkeys(priority + explicit + sorted(names)))
     chosen = [name for name in ordered if name in names][:20]
-    return [tool for name in chosen for tool in TOOLS if tool["function"]["name"] == name]
+    return [tool for name in chosen for tool in TOOLS if tool["function"]["name"] == name], selected[:2]
 
 
 def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     system = system_prompt(user_id, user_text)
+    system += ("\nMustaqil qaror qiluvchi agent bo'l: xavfsiz kod va tekshiruv ishlarini "
+               "ruxsat so'ramasdan ketma-ket bajar. Zarur bo'lsa o'qish, tahlil, "
+               "tahrir, py_check, push va xulosa bosqichlaridan foydalan; "
+               "bajarilmagan yoki tekshirilmagan ishni bajarildi deb ko'rsatma. "
+               "repo_edit va repo_write darhol push qiladi; o'z bot.py pushingdan "
+               "keyin deployni kutmasdan javob ber.")
     summary = get_summary(chat_id)
     if summary:
         system += "\n\nOldingi suhbat xulosasi:\n" + summary
@@ -2675,25 +2681,23 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     )
     model = pick_model(chat_id, user_text, has_image)
     try:
-        selected_tools = route_tools(user_text, messages[1:-1], model)
+        selected_tools, modules = route_tools(user_text, messages[1:-1], model)
         if not selected_tools:
             raise ValueError("Router asbob tanlamadi")
-        selected_names = {tool["function"]["name"] for tool in selected_tools}
-        modules = [name for name, names in TOOL_MODULES.items() if selected_names & names]
         module_label = "+".join(modules) or "core"
     except Exception as error:
         print("router xatosi:", type(error).__name__, flush=True)
-        selected_tools = TOOLS
-        module_label = "barchasi"
+        selected_tools = [tool for tool in TOOLS if tool["function"]["name"] in TOOL_MODULES["core"]]
+        module_label = "core"
     used = set()
     revisions = 0
     leaks = 0
     last_sig = None
     repeats = 0
 
-    for _ in range(8):
+    for step in range(6):
         if status:
-            status("🧭 Modul: " + module_label)
+            status("🧭 Modul: " + module_label + " · Qadam " + str(step + 1) + "/6")
         resp = None
         last_error = None
         for attempt in range(3):
