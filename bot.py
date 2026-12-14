@@ -2646,14 +2646,14 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
 
     for _ in range(8):
         if status:
-            status("javobni o'ylayapman")
+            status("🧭 Modul: " + module_label)
         resp = None
         last_error = None
         for attempt in range(3):
             try:
                 resp = client_for(model).chat.completions.create(
                     model=model, messages=messages,
-                    **oai_compat(model, tools=TOOLS, temperature=0.4),
+                    **oai_compat(model, tools=selected_tools, temperature=0.4),
                 )
                 break
             except Exception as error:
