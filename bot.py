@@ -2715,15 +2715,24 @@ def route_tools(user_text, history, model, active_modules=None):
     code_request = any(word in text for word in code_targets) or any(
         name in text for name in ("repo_list", "repo_search", "repo_read", "repo_edit", "repo_write")
     )
+    # Oldingi xabarlar ham kod/GitHub/Railway haqida bo'lsa — sessiya "core"da qotib qolmaydi.
+    history_text = " ".join(
+        str(item.get("content") or "")[:600] for item in (history or [])[-4:]
+        if isinstance(item.get("content"), str)
+    ).casefold()
+    history_dev = dev_request(history_text) or any(
+        m in ("github", "railway") for m in (active_modules or [])
+    )
+    if not code_request and history_dev and dev_request(text):
+        code_request = True
     dns_request = any(word in text for word in ("dns", "cloudflare", "domen", "domain", "cname", "nameserver"))
     knowledge_words = ("maqola", "ilmiy", "arxiv", "arxiv.org", "tadqiqot", "statistika", "dataset", "katta ma'lumot", "open data", "openalex", "wikipedia", "world bank", "huggingface")
     knowledge_request = any(word in text for word in knowledge_words)
     if code_request:
-        selected = ["github"]
-        if any(word in text for word in deploy_words):
-            selected.append("railway")
-        elif knowledge_request:
-            selected.append("open_knowledge")
+        # GitHub va Railway doim BIRGA yuklanadi — env qo'yish, deploy, log hammasi qo'lda.
+        selected = ["github", "railway"]
+        if knowledge_request:
+            selected = ["github", "railway"]
     elif knowledge_request:
         selected = ["open_knowledge"]
     elif dns_request:
