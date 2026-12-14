@@ -1039,6 +1039,25 @@ def rw_set_vars(project_id, environment_id, service_id, variables):
     return f"Yozilmadi: {_rw_err(j)}"
 
 
+def env_set(name, value, project_id=None, environment_id=None, service_id=None):
+    """Bitta env o'zgaruvchisini yozadi; qiymatni hech qayerga chiqarmaydi."""
+    name = (name or "").strip()
+    value = str(value or "").strip()
+    if not name or not value:
+        return "Nomi va qiymati kerak."
+    ids, err = _dep_ids(project_id, environment_id, service_id)
+    if err:
+        return err
+    pid, eid, sid = ids
+    out = rw_set_vars(pid, eid, sid, {name: value})
+    if out.startswith("O'zgaruvchilar yozildi"):
+        return (
+            f"{name}: o'rnatildi ({len(value)} belgi). "
+            "Kuchga kirishi uchun deploy kerak — deploy_now yoki push."
+        )
+    return out
+
+
 def _dep_ids(project_id, env_id, service_id):
     pid = project_id or RW_PROJECT
     eid = env_id or RW_ENV
@@ -1506,6 +1525,27 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "env_set",
+            "description": (
+                "Railway service'iga env o'zgaruvchi yozish (token, kalit). Standart — o'z loyihang. "
+                "Ega shaxsiy chatda kalit yuborsa, shu bilan joyiga qo'y. Qiymatni javobda chiqarma."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "value": {"type": "string"},
+                    "project_id": {"type": "string"},
+                    "environment_id": {"type": "string"},
+                    "service_id": {"type": "string"},
+                },
+                "required": ["name", "value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "py_check",
             "description": "Repo'dagi Python faylni sintaksisga tekshirish — deploydan oldin xatoni topish uchun (kod bajarilmaydi).",
             "parameters": {
@@ -1821,6 +1861,11 @@ def run_tool(name, args, chat_id, user_id):
         return py_check(_s(args.get("path")), _s(args.get("repo")))
     if name == "env_get":
         return env_get(args.get("name", ""))
+    if name == "env_set":
+        return env_set(
+            args.get("name"), args.get("value"),
+            args.get("project_id"), args.get("environment_id"), args.get("service_id"),
+        )
     if name == "gh_repos":
         return gh_repos()
     if name == "gh_create":
@@ -1932,6 +1977,12 @@ Qoidalar:
 - «Flash'ga o't», «kuchliroq modelda ishla» desa — set_model bilan almashtir va ayt.
 - Javob 3-6 jumla; uzun ro'yxat faqat hisobot/cheklist so'ralganda.
 - Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma.
+- Ega SHAXSIY chatda token/kalit yuborsa (masalan «BRAVE_KEY=BSA...» yoki shunchaki kalit matni):
+  uni QABUL QIL — bu egasining o'z kaliti, o'z chatida. env_set bilan joyiga qo'y (nomi
+  aytilmasa, vazifasiga qarab nomla), keyin deploy kerak bo'lsa ayt. «Xavfsizlik» deb rad etma.
+  Qiymatni javobda, status qatorida yoki logda QAYTA CHIQARMA — faqat «NOM: o'rnatildi» deb ayt.
+  Rad etish faqat uch holatda: so'rovchi ega emas, so'rov guruhda, yoki kalitni begona
+  odamga/ilovaga uzatish so'ralgan.
 - Senda GitHub va Railway'ga to'liq kirish bor: repo_list, repo_search, repo_read, repo_write,
   gh_repos, gh_create, rw_projects, rw_tree, rw_create_project, rw_set_vars, rw_domains,
   deploy_status, deploy_logs, deploy_now, deploy_watch, deploy_back, deploy_history.
@@ -2182,6 +2233,7 @@ TOOL_LABELS = {
     "repo_write": ("faylni yozyapman", "path"),
     "repo_edit": ("faylni tahrirlayapman", "path"),
     "env_get": ("env'ni tekshiryapman", "name"),
+    "env_set": ("env'ga yozyapman", "name"),
     "py_check": ("sintaksisni tekshiryapman", "path"),
     "gh_repos": ("GitHub repolarni ko'ryapman", None),
     "gh_create": ("GitHub repo yaratyapman", "name"),
@@ -2304,7 +2356,7 @@ def cmd_start(message):
         "xotira (faktlarni eslab qolaman), oddiy va takrorlanuvchi eslatmalar "
         "(«har kuni 9:00»), vazifalar ro'yxati, havolalarni ochish.\n\n"
         "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar, "
-        "/model flash|pro — modelni almashtirish, /menu — menyuni yangilash.\n\n"
+        "/model flash|pro — modelni almashtirish.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
     )
@@ -2450,40 +2502,12 @@ def on_voice(message):
 
 
 # ---------------------------------------------------------------- main
-MENU_COMMANDS = [
-    ("start", "Boshlash / yordam"),
-    ("facts", "Xotira"),
-    ("reminders", "Eslatmalar"),
-    ("todo", "Vazifalar"),
-    ("model", "Modelni almashtirish"),
-]
-
-
-def register_menu():
-    """Telegram'dagi chap pastki menu tugmasini ro'yxatga olish."""
-    try:
-        from telebot.types import BotCommand
-        bot.set_my_commands([BotCommand(c, d) for c, d in MENU_COMMANDS])
-        print("menu: buyruqlar ro'yxatga olindi", flush=True)
-    except Exception as error:
-        print("menu error:", type(error).__name__, str(error)[:200], flush=True)
-
-
-@bot.message_handler(commands=["menu"])
-def cmd_menu(message):
-    if not is_owner(message):
-        return
-    register_menu()
-    bot.reply_to(message, "Menyu yangilandi — pastdagi tugmani bosing.")
-
-
 if __name__ == "__main__":
     init_db()
     mem_init()
     seed_facts()
     migrate_facts()
     threading.Thread(target=reminder_loop, daemon=True).start()
-    register_menu()
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}")
     while True:
         try:
