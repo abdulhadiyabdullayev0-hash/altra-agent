@@ -2424,7 +2424,7 @@ Qoidalar:
   2) repo_search — kerakli funksiya/xato matnini izla, taxmin qilib yo'l yozma.
   3) repo_read — faqat kerakli faylni va satr oralig'ini o'qi (start/end).
   4) javob yoki o'zgarishdan oldin o'qiganingni ko'rsatib, nima qilayotganini ayt.
-  Kod vazifasida modelni pro qilish foydali: set_model('pro').
+  Modelni o'zing qotirma: `auto` rejimi vazifaga qarab o'zi tanlaydi. set_model faqat ega aniq so'raganda ishlatiladi.
 - Katta faylni o'zgartirish uchun repo_edit ishlat: old matn (aynan 1 marta uchraydigan
   bo'lak) va new matn beriladi — faylning qolgani tegmaydi. Bu eng ishonchli yo'l.
 - repo_write faqat faylning TO'LIQ yangi mazmunini oladi — qismini emas. To'liq o'qimasang,
@@ -3197,6 +3197,10 @@ def run_api_server():
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
     init_db()
+    if os.getenv("ALTRA_RESET_MODEL") == "1":
+        with db() as conn:
+            conn.execute("DELETE FROM settings WHERE key=?", (f"model:{OWNER_ID}",))
+            conn.execute("DELETE FROM settings WHERE key='ALTRA_RESET_MODEL'")
     mem_init()
     skills_init()
     seed_facts()
