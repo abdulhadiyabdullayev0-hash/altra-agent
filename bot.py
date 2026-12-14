@@ -2647,8 +2647,19 @@ Qoidalar:
 def system_prompt(user_id, user_text=""):
     now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M, %A")
     related = relevant_memories(user_text) if user_text else ""
-    prompt = (
-        PERSONA
+    if callable(globals().get("mod_build_system_prompt")):
+        try:
+            prompt = mod_build_system_prompt()
+        except Exception as error:
+            print("modul persona xatosi:", type(error).__name__, flush=True)
+            prompt = PERSONA
+    else:
+        prompt = PERSONA
+    prompt += f"\n\nHozir: {now} (Asia/Tashkent).\n\nXotira indeksi:\n" + index_text()
+    # Legacy prompt blokidan pastdagi kontekst va qo'llanmalar saqlanadi.
+    if False:
+        prompt = (
+            PERSONA
         + f"\n\nHozir: {now} (Asia/Tashkent).\n\n"
         + "Xotira indeksi:\n" + index_text()
     )
