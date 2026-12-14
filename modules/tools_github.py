@@ -1,6 +1,6 @@
 """GitHub asboblari — bot.py'dan ko'chirilgan toza modul.
 
-Token: GH_TOKEN (env: ALTRA_GH_TOKEN). Repo: GH_REPO (env: ALTRA_GH_REPO).
+Token: GH_TOKEN (env: GH_TOKEN, zaxira: ALTRA_GH_TOKEN). Repo: GH_REPO (env: ALTRA_GH_REPO).
 repo_edit/repo_write ichida compile() sintaksis himoyasi va avtomatik push bor.
 """
 import base64
