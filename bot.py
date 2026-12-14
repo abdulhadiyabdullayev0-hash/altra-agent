@@ -2070,6 +2070,24 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "rw_create_service",
+            "description": "Railway loyihasida servis yaratadi va ixtiyoriy GitHub repo'ni ulaydi.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "repo": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "environment_id": {"type": "string"},
+                },
+                "required": ["project_id", "name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "rw_set_vars",
             "description": "Railway service'iga env o'zgaruvchilar yozish.",
             "parameters": {
