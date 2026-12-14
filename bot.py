@@ -247,6 +247,81 @@ def mem_init():
         INDEX.write_text("# Xotira indeksi\n\n", encoding="utf-8")
 
 
+SKILLS_DIR = MEM_DIR / "skills"
+
+SEED_SKILLS = {
+    "deploy-tartibi": """# Deploy tartibi
+
+1. O'zgartirish: repo_edit (aniq matn) yoki repo_write (to'liq fayl).
+2. py_check bilan sintaksisni tekshir. Xato bo'lsa tuzat, deploy qilma.
+3. Push avtomatik deploy boshlaydi. deploy_watch(120) bilan kuzat.
+4. SUCCESS — egaga nima o'zgarganini ayt.
+5. FAILED/CRASHED — deploy_logs bilan xatoni top, repo_edit bilan tuzat, yana 1-2 qadam.
+6. Ikki urinishdan keyin ham buzilsa — deploy_back, egaga nima buzilgani va nima qaytarilganini ayt.
+""",
+    "domen-tekshiruvi": """# Domen va sayt tekshiruvi
+
+1. site_check(target) — DNS, HTTP kod, redirect, sarlavha, SSL muddati, domen RDAP muddati.
+2. rw_domains — Railway tomonda domen tekshirilganmi, qaysi DNS yozuvlari kerak.
+3. cf_dns_list bilan mavjud yozuvlarni solishtir. Yetishmasa cf_dns_set.
+4. 2-3 daqiqadan keyin site_check qayta. Sertifikat VALID bo'lishi shart.
+5. Natijani jadval emas, qisqa xulosa bilan ayt: nima ishlaydi, nima yo'q, keyingi qadam.
+""",
+    "kod-tuzatish": """# Kod tuzatish
+
+1. repo_search bilan funksiya yoki xato matnini top — yo'lni taxmin qilma.
+2. repo_read(path, start, end) — faqat kerakli oraliqni o'qi.
+3. repo_edit: old matn aynan bir marta uchrasin. Uchrasa — kontekst qo'shib aniqlashtir.
+4. Har o'zgarishdan keyin py_check.
+5. Deploy va kuzatish — «deploy-tartibi» qo'llanmasi bo'yicha.
+6. Foydalanuvchiga: nima buzilgan, nima o'zgargan, natija qanday tekshirilgan.
+""",
+    "sayt-yasash": """# Sayt yasash
+
+1. Egasidan aniqlashtir: nom, til, bo'limlar, rang, kerakli havolalar. Ortiqcha savol berma —
+   2-3 savol yetadi.
+2. Bitta index.html yoz: semantik HTML, oddiy CSS ichida, mobilga mos (viewport meta).
+   Tashqi resurslarni minimal tut; rasm o'rniga SVG yoki gradient.
+3. publish_site(name, html) — repo + GitHub Pages, tayyor havolani qaytaradi.
+4. 1-2 daqiqadan keyin havolani http_request bilan tekshir (200 kelishini).
+5. Maxsus domen: cf_dns_set CNAME <domen> -> <owner>.github.io.
+6. Ega tasdiqlamaguncha saytni ommaviy e'lon qilma.
+""",
+}
+
+
+def skills_init():
+    SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    for name, body in SEED_SKILLS.items():
+        path = SKILLS_DIR / f"{name}.md"
+        if not path.exists():
+            path.write_text(body, encoding="utf-8")
+
+
+def skills_list():
+    items = sorted(SKILLS_DIR.glob("*.md"))
+    if not items:
+        return "Qo'llanmalar yo'q."
+    out = []
+    for path in items:
+        title = ""
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.strip().startswith("#"):
+                title = line.strip().lstrip("# ").strip()
+                break
+        out.append(f"- {path.stem}: {title}")
+    return "\n".join(out)
+
+
+def skill_read(name):
+    slug = re.sub(r"[^a-z0-9-]+", "-", (name or "").lower()).strip("-")
+    path = SKILLS_DIR / f"{slug}.md"
+    if not path.exists():
+        names = ", ".join(p.stem for p in sorted(SKILLS_DIR.glob("*.md")))
+        return f"Qo'llanma topilmadi: {name}. Mavjud: {names}"
+    return path.read_text(encoding="utf-8", errors="replace")[:5000]
+
+
 def slugify(text):
     s = re.sub(r"[^a-z0-9]+", "-", text.lower().replace("'", "")).strip("-")
     return (s or "fakt")[:48]
@@ -1871,6 +1946,29 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "skill_list",
+            "description": "Mavjud qo'llanmalar (skills) ro'yxati.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "skill_read",
+            "description": (
+                "Qo'llanmani o'qish. Deploy, domen tekshiruvi, kod tuzatish, sayt yasash "
+                "ishlaridan oldin tegishli qo'llanmani o'qi."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "set_model",
             "description": "Javob beradigan modelni almashtirish: flash (arzon, tez) yoki pro (kuchli, qimmatroq).",
             "parameters": {
@@ -2052,6 +2150,10 @@ def run_tool(name, args, chat_id, user_id):
         return job_start(chat_id, user_id, args.get("task"))
     if name == "list_jobs":
         return jobs_list()
+    if name == "skill_list":
+        return skills_list()
+    if name == "skill_read":
+        return skill_read(args.get("name", ""))
     if name == "set_model":
         return set_model(chat_id, args.get("model", ""))
     return (
@@ -2145,6 +2247,15 @@ def system_prompt(user_id, user_text=""):
         + f"\n\nHozir: {now} (Asia/Tashkent).\n\n"
         + "Xotira indeksi:\n" + index_text()
     )
+    try:
+        skills = skills_list()
+        if skills and not skills.startswith("Qo'llanmalar yo'q"):
+            prompt += (
+                "\n\nQo'llanmalar (tegishli ishdan oldin skill_read bilan o'qi):\n"
+                + skills
+            )
+    except Exception as error:
+        print("skills xatosi:", error, flush=True)
     if related:
         prompt += "\n\nShu savolga tegishli yozuvlar:\n" + related
     return prompt
@@ -2421,6 +2532,8 @@ TOOL_LABELS = {
     "deploy_history": ("deploy tarixini ko'ryapman", None),
     "background_task": ("fonda ish boshlayapman", "task"),
     "list_jobs": ("fondagi ishlarni ko'ryapman", None),
+    "skill_list": ("qo'llanmalarni ko'ryapman", None),
+    "skill_read": ("qo'llanmani o'qiyapman", "name"),
     "set_model": ("modelni almashtiryapman", None),
 }
 
@@ -2676,6 +2789,7 @@ def on_voice(message):
 if __name__ == "__main__":
     init_db()
     mem_init()
+    skills_init()
     seed_facts()
     migrate_facts()
     threading.Thread(target=reminder_loop, daemon=True).start()
