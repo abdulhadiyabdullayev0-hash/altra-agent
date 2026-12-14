@@ -2645,6 +2645,9 @@ def route_tools(user_text, history, model):
         priority.append(name)
     # Aniq nomlangan asboblar ustuvor, modullar o'rtasida asosiylari saqlanadi.
     explicit = [tool["function"]["name"] for tool in TOOLS if tool["function"]["name"] in text]
+    if "railway" in selected[:2] or any(word in text for word in ("health", "http", "url", "sayt", "tekshir", "holat", "endpoint")):
+        names.add("http_request")
+        priority.insert(0, "http_request")
     ordered = list(dict.fromkeys(explicit + priority + sorted(names)))
     chosen = [name for name in ordered if name in names][:8]
     return [tool for name in chosen for tool in TOOLS if tool["function"]["name"] == name]
