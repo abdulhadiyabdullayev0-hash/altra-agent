@@ -3691,6 +3691,15 @@ def run_api_server():
 
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
+    print(
+        "modullar: persona=%s router=%s railway=%s github=%s" % (
+            "bor" if globals().get("MOD_PERSONA") else "yo'q",
+            "bor" if globals().get("mod_route_tools") else "yo'q",
+            "bor" if globals().get("RAILWAY_TOOLS") else "yo'q",
+            "bor" if globals().get("GITHUB_TOOLS") else "yo'q",
+        ),
+        flush=True,
+    )
     init_db()
     if os.getenv("ALTRA_RESET_MODEL") == "1":
         with db() as conn:
