@@ -2857,13 +2857,13 @@ def make_status(chat_id):
 
     threading.Thread(target=ticker, daemon=True).start()
 
-    def close(success=False):
+    def close(success=None):
         with lock:
             if state["closed"]:
                 return
             state["closed"] = True
             stopped.set()
-            label = "Javob tayyor" if success else "Javob berishda xato"
+            label = "Javob tayyor" if success is True else "Javob berishda xato" if success is False else "Jarayon tugadi"
             text = f"🚩 Faoliyatlar\n● {label}\n⏱ {int(time.monotonic() - state['start'])}s"
             try:
                 bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
