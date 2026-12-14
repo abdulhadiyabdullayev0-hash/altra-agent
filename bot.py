@@ -2730,12 +2730,11 @@ def job_start(chat_id, user_id, task):
     with JOBS_LOCK:
         if len(JOBS) >= 3:
             return "Fondagi ishlar 3 taga yetdi — avval bittasi tugasin."
-        jid = str(int(time.time()))[-6:]
+        jid = str(time.time_ns())
         JOBS[jid] = task[:200]
 
     def worker():
         try:
-            safe_send(chat_id, f"🛠 Fonda boshlandi: {task[:150]}")
             answer = ask_ai(chat_id, user_id, task, status=None)
             add_history(chat_id, "user", f"[fon] {task}")
             add_history(chat_id, "assistant", answer)
@@ -2752,7 +2751,12 @@ def job_start(chat_id, user_id, task):
             with JOBS_LOCK:
                 JOBS.pop(jid, None)
 
-    threading.Thread(target=worker, daemon=True).start()
+    try:
+        threading.Thread(target=worker, daemon=True).start()
+    except Exception:
+        with JOBS_LOCK:
+            JOBS.pop(jid, None)
+        raise
     return f"Fonda boshlandi (ID {jid}). Tugagach o'zim yozaman — sen boshqa ishni davom ettir."
 
 
