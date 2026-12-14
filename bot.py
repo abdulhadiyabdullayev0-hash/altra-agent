@@ -20,7 +20,6 @@ import requests
 import telebot
 import telebot.types as types
 from openai import OpenAI
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ---------------------------------------------------------------- config
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -280,6 +279,7 @@ def compact_history(chat_id, keep=24):
 
 # ---------------------------------------------------------------- model tanlash
 MODEL_ALIASES = {
+    "auto": "auto",
     "flash": "deepseek-flash",
     "pro": "deepseek-v4-pro",
     "deepseek-flash": "deepseek-flash",
@@ -290,10 +290,54 @@ MODEL_ALIASES = {
     "gpt-6.1-terra": "gpt-6.1-terra",
 }
 MODEL_HELP = (
-    "Modellar: `flash` (DeepSeek, arzon), `pro` (DeepSeek, kuchli), "
-    "`luna` (GPT-6, eng arzon), `terra` (GPT, kuchliroq). "
-    "Masalan: /model luna"
+    "Modellar: `auto` (vazifaga qarab o'zi tanlaydi), `flash` (DeepSeek, arzon), "
+    "`pro` (DeepSeek, kuchli), `luna` (GPT-6, eng arzon), `terra` (GPT, kuchliroq). "
+    "Masalan: /model auto"
 )
+CODE_WORDS = (
+    "kod", "code", "deploy", "railway", "github", "repo", "commit", "xato", "error",
+    "traceback", "server", "api", "sql", "bug", "test", "sayt", "site", "html",
+    "python", "javascript", "sqlite", "fayl", "file", "log", "config", "env",
+)
+STRONG_WORDS = ("luna", "flash", "pro", "terra", "deepseek")
+
+
+def cheap_model():
+    return "gpt-6-luna" if oai_client else "deepseek-flash"
+
+
+def strong_model():
+    return "gpt-6.1-terra" if oai_client else "deepseek-v4-pro"
+
+
+def fallback_model(model):
+    """Provayder yiqilsa — ikkinchisiga o'tish uchun."""
+    other = {
+        "gpt-6-luna": "deepseek-flash",
+        "gpt-6.1-terra": "deepseek-v4-pro",
+        "deepseek-flash": "gpt-6-luna",
+        "deepseek-v4-pro": "gpt-6.1-terra",
+    }.get(model)
+    if not other:
+        return None
+    if provider_of(other) == "openai" and not oai_client:
+        return None
+    return other
+
+
+def pick_model(chat_id, user_text, has_image=False):
+    """Chat sozlamasi; `auto` bo'lsa — vazifa turiga qarab tanlaydi."""
+    chosen = get_model(chat_id)
+    if has_image:
+        if provider_of(chosen) == "openai":
+            return chosen
+        return "gpt-6-luna" if oai_client else VISION_MODEL
+    if chosen != "auto":
+        return chosen
+    text = (user_text or "").lower()
+    if any(w in text for w in CODE_WORDS):
+        return strong_model()
+    return cheap_model()
 
 
 def get_model(chat_id):
@@ -2123,7 +2167,7 @@ TOOLS = [
             "description": "Javob beradigan modelni almashtirish: flash/pro (DeepSeek), luna/terra (OpenAI GPT).",
             "parameters": {
                 "type": "object",
-                "properties": {"model": {"type": "string", "enum": ["flash", "pro", "luna", "terra"]}},
+                "properties": {"model": {"type": "string", "enum": ["auto", "flash", "pro", "luna", "terra"]}},
                 "required": ["model"],
             },
         },
@@ -2476,9 +2520,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     has_image = isinstance(content, list) and any(
         p.get("type") == "image_url" for p in content
     )
-    chosen = get_model(chat_id)
-    # GPT modellari rasmni o'zi ko'radi; DeepSeek'da rasm flash'ga ketadi
-    model = VISION_MODEL if (has_image and provider_of(chosen) == "deepseek") else chosen
+    model = pick_model(chat_id, user_text, has_image)
     used = set()
     revisions = 0
     last_sig = None
@@ -2487,18 +2529,24 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     for _ in range(8):
         if status:
             status("javobni o'ylayapman")
-        kwargs = oai_compat(model, tools=TOOLS, temperature=0.4)
         resp = None
         last_error = None
         for attempt in range(3):
             try:
                 resp = client_for(model).chat.completions.create(
-                    model=model, messages=messages, **kwargs
+                    model=model, messages=messages,
+                    **oai_compat(model, tools=TOOLS, temperature=0.4),
                 )
                 break
             except Exception as error:
                 last_error = error
                 print(f"LLM xatosi ({attempt + 1}/3):", type(error).__name__, str(error)[:200], flush=True)
+                if attempt == 1:
+                    # Gibrid zaxira: provayder yiqilsa — ikkinchi provayderga o'tamiz
+                    alt = fallback_model(model)
+                    if alt:
+                        print(f"zaxira model: {model} -> {alt}", flush=True)
+                        model = alt
                 if attempt < 2:
                     time.sleep(2 * (attempt + 1))
         if resp is None:
@@ -2785,7 +2833,7 @@ def cmd_start(message):
         "xotira (faktlarni eslab qolaman), oddiy va takrorlanuvchi eslatmalar "
         "(«har kuni 9:00»), vazifalar ro'yxati, havolalarni ochish.\n\n"
         "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar, "
-        "/model flash|pro|luna|terra — modelni almashtirish.\n\n"
+        "/model auto|flash|pro|luna|terra — model tanlash.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
     )
