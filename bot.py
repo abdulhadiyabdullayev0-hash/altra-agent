@@ -2693,7 +2693,7 @@ def start_bg(name, fn):
     return thread
 
 
-BAD_MARK = re.compile(r"DSML|<\|?\s*invoke\b|tool_calls\s*>|<\s*\|", re.I)
+BAD_MARK = re.compile(r"DSML|\btool_calls\b|\binvoke\b|\bparameter\b|<\s*\|", re.I)
 
 
 def has_tool_leak(text):
@@ -2701,20 +2701,12 @@ def has_tool_leak(text):
 
 
 def clean_answer(text):
-    """Model vosita chaqiruvini matn ko'rinishida (DSML) chiqarib yuborsa — tozalaydi."""
+    """Texnik sintaksis bor satrlarni xavfsiz olib tashlaydi."""
     if not text:
         return text
-    t = str(text)
-    cut = re.search(r"\n\s*-{2,}\s*(?:tools?|tool_calls)\b", t, re.I)
-    if cut:
-        t = t[: cut.start()]
-    lines = [ln for ln in t.split("\n") if not re.search(r"DSML|</?invoke\b|tool_calls\s*>", ln, re.I)]
-    t = "\n".join(lines)
-    t = re.sub(r"<\/?\|{1,2}\s*DSML[^>]*>", "", t)
-    t = re.sub(r"<\|[^|\n]{0,60}\|>", "", t)
-    t = re.sub(r"<\s*\|\s*\|?[^\n]{0,60}?\|\s*>", "", t)
-    t = re.sub(r"\n{3,}", "\n\n", t)
-    return t.strip()
+    lines = str(text).splitlines()
+    t = "\n".join(line for line in lines if not BAD_MARK.search(line))
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
 
 
 # ---------------------------------------------------------------- fon ishlari
