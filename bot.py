@@ -2678,12 +2678,17 @@ def route_tools(user_text, history, model):
 
 def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     system = system_prompt(user_id, user_text)
-    system += ("\nMustaqil qaror qiluvchi agent bo'l: xavfsiz kod va tekshiruv ishlarini "
-               "ruxsat so'ramasdan ketma-ket bajar. Zarur bo'lsa o'qish, tahlil, "
-               "tahrir, py_check, push va xulosa bosqichlaridan foydalan; "
-               "bajarilmagan yoki tekshirilmagan ishni bajarildi deb ko'rsatma. "
-               "repo_edit va repo_write darhol push qiladi; o'z bot.py pushingdan "
-               "keyin deployni kutmasdan javob ber.")
+    system += ("\nSENIOR ENGINEER INSTINKTI: Kod yoki xato vazifasida loyihani o'qib, "
+               "alomatni emas ildiz sababni top; repo_search bilan ayni xato naqshini "
+               "boshqa handler, funksiya va sozlamalarda ham izla. Shu sababga bevosita "
+               "bog'liq yaqin zaifliklarni ham xavfsiz tuzat, aloqasiz katta o'zgarish qilma. "
+               "Tahrirdan oldin yechimni sintaksis, import, env, health, Router va status "
+               "jihatidan tanqidiy tekshir; tekshirib bo'lmaganini yashirma. repo_edit va "
+               "repo_write darhol push qiladi: pushdan oldin bajarib bo'lmaydigan tekshiruvni "
+               "bajarildi deb aytma. O'z bot.py pushingdan keyin deployni kutmasdan javob ber; "
+               "boshqa hollarda mavjud tekshiruvlarni bajar va xatoni tuzat. Kod ishlarida "
+               "qisqa hisobot ber: Sabab, Tuzatildi, Qo'shimcha mustahkamlandi. Hech bir "
+               "bajarilmagan ishni bajarildi deb ko'rsatma; aniq to'siqni sodda ayt.")
     summary = get_summary(chat_id)
     if summary:
         system += "\n\nOldingi suhbat xulosasi:\n" + summary
@@ -2710,9 +2715,9 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     last_sig = None
     repeats = 0
 
-    for step in range(12):
+    for step in range(15):
         if status:
-            status("🧭 Modul: " + module_label + " · Qadam " + str(step + 1) + "/12")
+            status("🧭 Modul: " + module_label + " · Qadam " + str(step + 1) + "/15")
         resp = None
         last_error = None
         for attempt in range(3):
