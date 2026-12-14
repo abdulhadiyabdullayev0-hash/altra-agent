@@ -1769,6 +1769,29 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "background_task",
+            "description": (
+                "Uzoq ishni (deploy kutish, sayt tekshirish, kod tuzatish, bir necha qadamli "
+                "vazifa) fonda bajaradi va tugagach egaga o'zi xabar beradi. Darhol qaytadi."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"task": {"type": "string"}},
+                "required": ["task"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_jobs",
+            "description": "Fondagi ishlar ro'yxati.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "set_model",
             "description": "Javob beradigan modelni almashtirish: flash (arzon, tez) yoki pro (kuchli, qimmatroq).",
             "parameters": {
@@ -1942,6 +1965,10 @@ def run_tool(name, args, chat_id, user_id):
         except (TypeError, ValueError):
             lim = 10
         return deploy_history(max(1, min(lim, 30)))
+    if name == "background_task":
+        return job_start(chat_id, user_id, args.get("task"))
+    if name == "list_jobs":
+        return jobs_list()
     if name == "set_model":
         return set_model(chat_id, args.get("model", ""))
     return (
@@ -2015,7 +2042,12 @@ Qoidalar:
   oxirgi ishlagan versiyaga qaytar va egaga aniq ayt: nima buzildi, nima qaytarildi.
   "Qotib qoldim" deb qo'ya qo'yma — har doim keyingi aniq qadam bo'lsin.
 - Uzoq suhbat tarixi avtomatik xulosaga jamlanadi; faktlarni faqat xotiradan emas,
-  suhbat xulosasidan ham hisobga ol."""
+  suhbat xulosasidan ham hisobga ol.
+- FONDA ISHLASH: ish bir necha daqiqa cho'zilsa (deploy kutish, saytni tekshirish,
+  kod tuzatish, bir necha qadamli vazifa) — background_task bilan fonda yurit va egaga
+  darhol qisqa javob ber («fonda ketdi, tugagach yozaman»). Ega kutib qolmasin.
+  Fondagi ish ham xuddi shu qoidalar bilan bajariladi: tekshir, tuzat, aniq natija ayt.
+  list_jobs — hozir nima ishlayotganini ko'rish."""
 
 
 def system_prompt(user_id, user_text=""):
@@ -2211,6 +2243,55 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         return "Bajarolmadim, xato chiqdi. Aniqroq yozib yuboring yoki qayta urinib ko'ring."
 
 
+# ---------------------------------------------------------------- fon ishlari
+JOBS = {}
+JOBS_LOCK = threading.Lock()
+
+
+def job_start(chat_id, user_id, task):
+    """Uzoq ishni fonda bajaradi va tugagach o'zi xabar beradi."""
+    task = (task or "").strip()
+    if not task:
+        return "Vazifa bo'sh."
+    with JOBS_LOCK:
+        if len(JOBS) >= 3:
+            return "Fondagi ishlar 3 taga yetdi — avval bittasi tugasin."
+        jid = str(int(time.time()))[-6:]
+        JOBS[jid] = task[:200]
+
+    def worker():
+        try:
+            bot.send_message(chat_id, f"🛠 Fonda boshlandi: {task[:150]}")
+            answer = ask_ai(chat_id, user_id, task, status=None)
+            add_history(chat_id, "user", f"[fon] {task}")
+            add_history(chat_id, "assistant", answer)
+            text = answer if len(answer) <= 3900 else answer[:3900] + "…"
+            bot.send_message(chat_id, "✅ Fonda tugadi:\n\n" + text)
+        except Exception as error:
+            print("job xatosi:", type(error).__name__, str(error)[:200], flush=True)
+            try:
+                bot.send_message(
+                    chat_id, f"⚠️ Fonda xato: {type(error).__name__}: {str(error)[:150]}"
+                )
+            except Exception:
+                pass
+        finally:
+            with JOBS_LOCK:
+                JOBS.pop(jid, None)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return f"Fonda boshlandi (ID {jid}). Tugagach o'zim yozaman — sen boshqa ishni davom ettir."
+
+
+def jobs_list():
+    with JOBS_LOCK:
+        if not JOBS:
+            return "Fondagi ishlar yo'q."
+        return "\n".join(
+            f"{i + 1}. {task}" for i, task in enumerate(JOBS.values())
+        )
+
+
 # ---------------------------------------------------------------- status
 TOOL_LABELS = {
     "web_search": ("internetda qidiryapman", "query"),
@@ -2250,6 +2331,8 @@ TOOL_LABELS = {
     "deploy_watch": ("deploy tugashini kutyapman", None),
     "deploy_back": ("oldingi versiyaga qaytaryapman", None),
     "deploy_history": ("deploy tarixini ko'ryapman", None),
+    "background_task": ("fonda ish boshlayapman", "task"),
+    "list_jobs": ("fondagi ishlarni ko'ryapman", None),
     "set_model": ("modelni almashtiryapman", None),
 }
 
