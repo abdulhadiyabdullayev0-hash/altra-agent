@@ -2656,13 +2656,6 @@ def system_prompt(user_id, user_text=""):
     else:
         prompt = PERSONA
     prompt += f"\n\nHozir: {now} (Asia/Tashkent).\n\nXotira indeksi:\n" + index_text()
-    # Legacy prompt blokidan pastdagi kontekst va qo'llanmalar saqlanadi.
-    if False:
-        prompt = (
-            PERSONA
-        + f"\n\nHozir: {now} (Asia/Tashkent).\n\n"
-        + "Xotira indeksi:\n" + index_text()
-    )
     try:
         skills = skills_list()
         if skills and not skills.startswith("Qo'llanmalar yo'q"):
