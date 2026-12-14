@@ -2603,11 +2603,21 @@ def route_tools(user_text, history, model):
         "dns_cloudflare": ("dns", "cloudflare", "domen", "domain", "ssl", "cname", "nameserver"),
         "skills": ("qo'llanma", "skill"),
     }
-    selected = [name for name, words in keywords.items() if any(word in text for word in words)]
-    if "sayt" in text and any(word in text for word in ("sahifa", "qo'sh", "tuzat", "o'zgartir")):
-        selected = ["github", "railway"]
-    # Kontekstli yoki noaniq so'rovlarni engil model bilan tasnifla.
-    if not selected or len(selected) > 2 or len(text) < 80:
+    code_words = ("repo_read", "repo_edit", "repo_write", "bot.py", "github", "push", "router", "persona", "kod", "repo", "agent")
+    health_words = ("health", "http", "url", "endpoint", "tekshir", "holat")
+    deploy_words = ("deploy", "railway", "ishga tush", "rollback", "health")
+    if any(word in text for word in code_words):
+        selected = ["github"]
+        if any(word in text for word in deploy_words):
+            selected.append("railway")
+    elif any(word in text for word in ("dns", "cloudflare", "domen", "domain", "cname", "nameserver")):
+        selected = ["dns_cloudflare"]
+    elif any(word in text for word in health_words):
+        selected = ["railway"]
+    else:
+        selected = [name for name, words in keywords.items() if any(word in text for word in words)][:2]
+    # Faqat noaniq so'rovlar tasniflanadi; aniq modullarga boshqasi qo'shilmaydi.
+    if not selected:
         try:
             context = []
             for item in history[-4:]:
