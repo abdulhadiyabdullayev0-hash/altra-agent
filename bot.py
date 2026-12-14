@@ -1063,6 +1063,14 @@ def repo_write(path, content, message="update", replace_all=False, repo=None):
                 "butun faylni o'qimasdan yozayotgandek. Avval repo_read bilan to'liq faylni o'qing, "
                 "keyin to'liq yangi versiyani yozing. Haqiqatan qisqartirish kerak bo'lsa — replace_all=true."
             )
+    if str(path).endswith(".py"):
+        try:
+            compile(content, str(path), "exec")
+        except SyntaxError as error:
+            return (
+                f"TO'XTATILDI: sintaksis xatosi {error.lineno}-qatorda — {error.msg}. "
+                "Fayl o'zgartirilmadi. Xatoni tuzatib qayta yozing."
+            )
     payload = {"message": message, "content": base64.b64encode(content.encode()).decode()}
     if sha:
         payload["sha"] = sha
@@ -1095,6 +1103,14 @@ def repo_edit(path, old, new, repo=None):
     if n > 1:
         return f"Bu matn faylda {n} marta uchraydi — atrofiga qo'shimcha satr qo'shib, faqat bittasiga xos qiling."
     updated = text.replace(old, new, 1)
+    if str(path).endswith(".py"):
+        try:
+            compile(updated, str(path), "exec")
+        except SyntaxError as error:
+            return (
+                f"TO'XTATILDI: natijada sintaksis xatosi {error.lineno}-qatorda — {error.msg}. "
+                "Fayl o'zgartirilmadi. Parchani tuzatib qayta yuboring."
+            )
     payload = {
         "message": f"altra: edit {path}",
         "content": base64.b64encode(updated.encode()).decode(),
@@ -2597,7 +2613,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                 )
             continue
 
-        answer = msg.content or "..."
+        answer = clean_answer(msg.content) or "..."
         # O'z-o'zini tekshirish: kod/deploy ishlarida va aniq faktli savollarda
         if revisions < 1 and not has_image and needs_verify(used, user_text):
             if status:
@@ -2628,10 +2644,37 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         r = client_for(model).chat.completions.create(
             model=model, messages=messages, **oai_compat(model, temperature=0.3)
         )
-        return r.choices[0].message.content or "Bajarolmadim — aniqroq yozib yuboring."
+        return clean_answer(r.choices[0].message.content) or "Bajarolmadim — aniqroq yozib yuboring."
     except Exception as error:
         print("fallback xatosi:", error, flush=True)
         return "Bajarolmadim, xato chiqdi. Aniqroq yozib yuboring yoki qayta urinib ko'ring."
+
+
+# ---------------------------------------------------------------- ishga tushirish himoyasi
+def start_bg(name, fn):
+    """Fon oqimini xavfsiz ko'taradi: ichidagi xato botni yiqitmaydi."""
+    def run():
+        try:
+            fn()
+        except Exception as error:
+            print(f"fon oqimi xatosi ({name}):", type(error).__name__, str(error)[:200], flush=True)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def clean_answer(text):
+    """Model vosita chaqiruvini matn ko'rinishida (DSML) chiqarib yuborsa — tozalaydi."""
+    if not text:
+        return text
+    t = str(text)
+    cut = re.search(r"\n\s*-{2,}\s*(?:tools?|tool_calls)\b", t, re.I)
+    if cut:
+        t = t[: cut.start()]
+    t = re.sub(r"<\/?\|{1,2}\s*DSML[^>]*>", "", t)
+    t = re.sub(r"<\|[^|\n]{0,60}\|>", "", t)
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
 
 
 # ---------------------------------------------------------------- fon ishlari
@@ -3014,8 +3057,7 @@ if __name__ == "__main__":
     skills_init()
     seed_facts()
     migrate_facts()
-    threading.Thread(target=reminder_loop, daemon=True).start()
-    threading.Thread(target=run_api_server, daemon=True).start()
+    start_bg("reminder_loop", reminder_loop)
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}")
     while True:
         try:
