@@ -1623,6 +1623,18 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "http_request",
+            "description": "URL'ga real GET so'rov yuborib HTTP status va javobni qaytaradi; /health uchun status va ok qiymatini tekshir.",
+            "parameters": {
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "remember",
             "description": "Ega haqida uzoq saqlanadigan faktni xotiraga yozish.",
             "parameters": {
