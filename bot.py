@@ -2641,25 +2641,23 @@ def route_tools(user_text, history, model):
     if not selected:
         selected = ["core"]
     names = set().union(*(TOOL_MODULES[name] for name in selected[:2]))
-    # Har bir modul barcha amallarni qamrab oladi; so'rovga mos 6–8 tasi beriladi.
+    # Tanlangan modullarning asboblari ustuvor; GitHub asosiy amallari kesilmaydi.
     priority = []
     if "github" in selected:
         priority += ["repo_list", "repo_search", "repo_read", "repo_edit", "py_check", "repo_write"]
         if any(x in text for x in ("yarat", "yangi", "sayt", "pages")):
-            priority = ["publish_site", "gh_create", "gh_repos"] + priority
+            priority += ["publish_site", "gh_create", "gh_repos"]
     if "railway" in selected:
         priority += ["deploy_status", "deploy_logs", "deploy_watch", "deploy_now", "deploy_back", "rw_projects", "rw_tree", "rw_domains", "env_get", "env_set", "rw_set_vars", "rw_create_project", "deploy_history"]
         if any(x in text for x in ("token", "kalit", "env", "secret")):
-            priority = ["env_set", "env_get", "rw_set_vars", "rw_projects", "rw_tree"] + priority
-    for name in ("set_reminder", "list_reminders", "add_task", "list_tasks", "done_task", "remember", "recall", "site_check", "rw_domains", "dns_lookup", "cf_zones", "cf_dns_list", "cf_dns_set", "web_search", "fetch_url", "http_request", "skill_read", "skill_list", "set_model", "background_task", "list_jobs", "set_menu_button"):
-        priority.append(name)
-    # Aniq nomlangan asboblar ustuvor, modullar o'rtasida asosiylari saqlanadi.
-    explicit = [tool["function"]["name"] for tool in TOOLS if tool["function"]["name"] in text]
-    if "railway" in selected[:2] or any(word in text for word in ("health", "http", "url", "sayt", "tekshir", "holat", "endpoint")):
+            priority += ["env_set", "env_get", "rw_set_vars", "rw_projects", "rw_tree"]
+    # Faqat haqiqiy HTTP/health so'rovida qo'shimcha HTTP asbobi beriladi.
+    if any(word in text for word in ("health", "http", "url", "endpoint", "holat")):
         names.add("http_request")
-        priority.insert(0, "http_request")
-    ordered = list(dict.fromkeys(explicit + priority + sorted(names)))
-    chosen = [name for name in ordered if name in names][:8]
+        priority.append("http_request")
+    explicit = [tool["function"]["name"] for tool in TOOLS if tool["function"]["name"] in text]
+    ordered = list(dict.fromkeys(priority + explicit + sorted(names)))
+    chosen = [name for name in ordered if name in names][:20]
     return [tool for name in chosen for tool in TOOLS if tool["function"]["name"] == name]
 
 
