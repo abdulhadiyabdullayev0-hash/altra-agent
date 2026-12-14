@@ -2729,6 +2729,8 @@ def job_start(chat_id, user_id, task):
     task = (task or "").strip()
     if not task:
         return "Vazifa bo'sh."
+    if any(word in task.casefold() for word in ("bot.py", "repo_edit", "repo_write", "deploy", "push", "self")):
+        return "Buni fonda qilma — to'g'ridan-to'g'ri hozir bajar."
     with JOBS_LOCK:
         if len(JOBS) >= 3:
             return "Fondagi ishlar 3 taga yetdi — avval bittasi tugasin."
