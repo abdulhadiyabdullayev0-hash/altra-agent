@@ -2838,7 +2838,7 @@ def make_status(chat_id):
             if state["closed"] or (not force and now - state["last"] < 3):
                 return
             state["last"] = now
-            text = f"🚩 Faoliyatlar\n● {state['label']}\n⏱ {int(now - state['start'])}s"
+            text = f"💭 O'ylayapman...\n● {state['label']}\n⏱ {int(now - state['start'])}s"
             try:
                 bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
             except Exception as error:
