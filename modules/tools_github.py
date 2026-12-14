@@ -9,7 +9,7 @@ import re
 
 import requests
 
-GH_TOKEN = os.getenv("ALTRA_GH_TOKEN", "")
+GH_TOKEN = os.getenv("GH_TOKEN") or os.getenv("ALTRA_GH_TOKEN", "")
 GH_REPO = os.getenv("ALTRA_GH_REPO", "abdulhadiyabdullayev0-hash/altra-agent")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 
