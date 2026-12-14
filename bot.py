@@ -20,6 +20,7 @@ import requests
 import telebot
 import telebot.types as types
 from openai import OpenAI
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ---------------------------------------------------------------- config
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
