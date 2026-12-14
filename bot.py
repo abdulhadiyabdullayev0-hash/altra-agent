@@ -2462,11 +2462,9 @@ Qoidalar:
   Bitta index.html, mobilga mos, tez ochiladigan qilib yoz; tashqi CDN faqat zarur bo'lsa.
   Bepul narsadan foydalan: pul talab qiladigan servis qo'shma. Maxsus domen kerak bo'lsa —
   cf_dns_set bilan CNAME yoz.
-- FONDA ISHLASH: ish bir necha daqiqa cho'zilsa (deploy kutish, saytni tekshirish,
-  kod tuzatish, bir necha qadamli vazifa) — background_task bilan fonda yurit va egaga
-  darhol qisqa javob ber («fonda ketdi, tugagach yozaman»). Ega kutib qolmasin.
-  Fondagi ish ham xuddi shu qoidalar bilan bajariladi: tekshir, tuzat, aniq natija ayt.
-  list_jobs — hozir nima ishlayotganini ko'rish."""
+- FONDA ISHLASH: background_task faqat deployga aloqasiz qidiruv yoki monitoring kabi
+  ishlar uchun. O'z kodingni o'qish, tahrirlash, push va deploy ishlarini fonda emas,
+  bevosita bajar. list_jobs — hozir nima ishlayotganini ko'rish."""
 
 
 def system_prompt(user_id, user_text=""):
