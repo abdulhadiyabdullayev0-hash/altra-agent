@@ -3709,11 +3709,12 @@ def run_api_server():
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
     print(
-        "modullar: persona=%s router=%s railway=%s github=%s" % (
+        "modullar: persona=%s router=%s railway=%s github=%s http=%s" % (
             "bor" if globals().get("MOD_PERSONA") else "yo'q",
             "bor" if globals().get("mod_route_tools") else "yo'q",
-            "bor" if globals().get("RAILWAY_TOOLS") else "yo'q",
-            "bor" if globals().get("GITHUB_TOOLS") else "yo'q",
+            len(TOOL_MODULES.get("railway", ())),
+            len(TOOL_MODULES.get("github", ())),
+            len([t for t in TOOLS if t.get("function", {}).get("name") == "http_request"]),
         ),
         flush=True,
     )
