@@ -3058,6 +3058,7 @@ if __name__ == "__main__":
     seed_facts()
     migrate_facts()
     start_bg("reminder_loop", reminder_loop)
+    start_bg("api_server", run_api_server)
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}")
     while True:
         try:
