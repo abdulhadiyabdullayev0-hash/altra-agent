@@ -3000,9 +3000,9 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     last_sig = None
     repeats = 0
 
-    for step in range(15):
+    for step in range(25):
         if status:
-            status("🧭 Modul: " + module_label + " · Qadam " + str(step + 1) + "/15")
+            status("🧭 Modul: " + module_label + " · Qadam " + str(step + 1) + "/25")
         resp = None
         last_error = None
         for attempt in range(3):
