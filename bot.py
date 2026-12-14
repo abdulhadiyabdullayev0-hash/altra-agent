@@ -2627,6 +2627,17 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         p.get("type") == "image_url" for p in content
     )
     model = pick_model(chat_id, user_text, has_image)
+    try:
+        selected_tools = route_tools(user_text, messages[1:-1], model)
+        if not selected_tools:
+            raise ValueError("Router asbob tanlamadi")
+        selected_names = {tool["function"]["name"] for tool in selected_tools}
+        modules = [name for name, names in TOOL_MODULES.items() if selected_names & names]
+        module_label = "+".join(modules) or "core"
+    except Exception as error:
+        print("router xatosi:", type(error).__name__, flush=True)
+        selected_tools = TOOLS
+        module_label = "barchasi"
     used = set()
     revisions = 0
     leaks = 0
