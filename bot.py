@@ -2663,6 +2663,22 @@ def short_followup(text):
     return text in {"hop", "xo'p", "xop", "ha", "nega", "davom et", "davom", "ula", "qil", "repo vositalarini ula"}
 
 
+# Faol vazifa davomida GitHub+Railway asboblari birga yuklanadigan kalit so'zlar.
+DEV_WORDS = (
+    "speakly", "loyiha", "boshla", "davom", "davom et", "hop", "ha", "nega", "qil",
+    "yarat", "tuzat", "qo'sh", "qosh", "github", "railway", "repo", "deploy",
+    "env", "token", "kalit", "bot.py", "kod", "push", "router", "persona",
+    "funksiya", "dastur", "xato", "error", "bug", "tekshir", "check", "log",
+    "rollback", "health", "endpoint", "api", "sayt", "sahifa", "html", "py_check",
+)
+
+
+def dev_request(text):
+    """So'rov yoki oldingi xabar kod/GitHub/Railway ishi haqida bo'lsa True."""
+    t = str(text or "").casefold().replace("’", "'").replace("‘", "'")
+    return any(word in t for word in DEV_WORDS)
+
+
 def load_active_task(chat_id):
     with db() as conn:
         row = conn.execute("SELECT value FROM settings WHERE key=?", (f"active_task:{chat_id}",)).fetchone()
