@@ -2739,6 +2739,8 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         if not selected_tools:
             raise ValueError("Router asbob tanlamadi")
         module_label = "+".join(modules) or "core"
+        if "open_knowledge" in modules:
+            messages[0]["content"] += "\n\n" + OPEN_KNOWLEDGE_PROMPT
     except Exception as error:
         print("router xatosi:", type(error).__name__, flush=True)
         selected_tools = [tool for tool in TOOLS if tool["function"]["name"] in TOOL_MODULES["core"]]
