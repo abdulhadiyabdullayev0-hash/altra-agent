@@ -2818,9 +2818,15 @@ def route_tools(user_text, history, model, active_modules=None):
                 pass
             else:
                 module_names = mod_route_tools(user_text, history_snippet)
+                low_text = str(user_text or "").casefold()
+                # github+railway birga so'ralsa — ikkalasi ham majburiy.
+                if any(w in low_text for w in ("github", "railway", "deploy", "service", "servis", "env", "rw_")):
+                    module_names = list(dict.fromkeys(list(module_names or []) + ["github", "railway"]))
+                if any(w in low_text for w in ("health", "http", "url", "endpoint", "tekshir", "holat", "deploy_status")):
+                    module_names = list(dict.fromkeys(list(module_names or []) + ["railway"]))
                 if module_names:
                     selected_names = set(module_names[:2])
-                    selected_names = {"page_read" if n == "http_request" else n for n in selected_names}
+                    # http_request nomi saqlanadi — page_read ga almashtirilmaydi.
                     available = [n for n in selected_names if n in TOOL_MODULES]
                     if available:
                         tool_names = set().union(*(TOOL_MODULES[n] for n in available))
