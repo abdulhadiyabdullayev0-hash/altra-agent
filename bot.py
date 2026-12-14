@@ -2830,8 +2830,11 @@ def route_tools(user_text, history, model, active_modules=None):
                     available = [n for n in selected_names if n in TOOL_MODULES]
                     if available:
                         tool_names = set().union(*(TOOL_MODULES[n] for n in available))
-                        return [tool for tool in TOOLS if tool.get("function", {}).get("name") in tool_names]
-                    return []
+                        return (
+                            [tool for tool in TOOLS if tool.get("function", {}).get("name") in tool_names],
+                            list(available),
+                        )
+                    return [], []
         except Exception as error:
             print("modul router xatosi:", type(error).__name__, flush=True)
     text = str(user_text or "").casefold().replace("’", "'").replace("‘", "'")
