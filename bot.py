@@ -2915,11 +2915,11 @@ def make_status(chat_id):
     """Bitta status: yakuniy tahrir ticker bilan sinxronlashtiriladi."""
     if chat_id != OWNER_ID:
         return (lambda _t: None), (lambda *_a: None)
-    state = {"label": "xabarni qabul qildim", "start": time.monotonic(), "closed": False, "last": 0.0}
+    state = {"label": "xabarni qabul qildim", "module": "", "start": time.monotonic(), "closed": False, "last": 0.0}
     lock = threading.Lock()
     stopped = threading.Event()
     try:
-        msg = bot.send_message(chat_id, "🚩 Faoliyatlar\n● xabarni qabul qildim\n⏱ 0s", parse_mode="")
+        msg = bot.send_message(chat_id, "💭 O'ylayapman...\n● xabarni qabul qildim\n⏱ 0s", parse_mode="")
     except Exception as error:
         print("status yuborilmadi:", type(error).__name__, flush=True)
         return (lambda _t: None), (lambda *_a: None)
@@ -2930,7 +2930,8 @@ def make_status(chat_id):
             if state["closed"] or (not force and now - state["last"] < 3):
                 return
             state["last"] = now
-            text = f"💭 O'ylayapman...\n● {state['label']}\n⏱ {int(now - state['start'])}s"
+            module = f"\n{state['module']}" if state["module"] else ""
+            text = f"💭 O'ylayapman...\n● {state['label']}{module}\n⏱ {int(now - state['start'])}s"
             try:
                 bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
             except Exception as error:
@@ -2940,7 +2941,10 @@ def make_status(chat_id):
         with lock:
             if state["closed"]:
                 return
-            state["label"] = label
+            if label.startswith("🧭 Modul: "):
+                state["module"] = label
+            else:
+                state["label"] = label
         paint(force=True)
 
     def ticker():
@@ -2955,8 +2959,9 @@ def make_status(chat_id):
                 return
             state["closed"] = True
             stopped.set()
-            label = "Javob tayyor" if success is True else "Javob berishda xato" if success is False else "Jarayon tugadi"
-            text = f"🚩 Faoliyatlar\n● {label}\n⏱ {int(time.monotonic() - state['start'])}s"
+            label = "✅ Javob tayyor" if success is True else "⚠️ Xato" if success is False else "Jarayon tugadi"
+            module = f"\n{state['module']}" if state["module"] else ""
+            text = f"💭 O'ylash yakunlandi\n{label}{module}\n⏱ {int(time.monotonic() - state['start'])}s"
             try:
                 bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
             except Exception as error:
