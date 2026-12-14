@@ -31,6 +31,7 @@ BASE_URL = os.getenv("BASE_URL", "").strip()  # masalan https://api.deepseek.com
 # Ikkinchi provayder: OpenAI (gpt-* modellari). Kalit bo'lmasa — faqat DeepSeek.
 OAI_KEY = os.getenv("ALTRA_OPENAI_KEY", "")
 OAI_BASE = os.getenv("ALTRA_OPENAI_BASE", "https://api.openai.com/v1")
+TRANSCRIBE_MODEL = os.getenv("ALTRA_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 
 # Qo'llar: faqat o'z repo va o'z Railway loyihasi (boshqasiga ruxsat yo'q)
@@ -74,6 +75,19 @@ def llm_kwargs(model):
     if provider_of(model) == "deepseek":
         # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq
         kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+    return kwargs
+
+
+def oai_compat(model, **kwargs):
+    """GPT-6 modellari chat/completions'da boshqacha: reasoning_effort=none,
+    max_completion_tokens, temperature yo'q."""
+    if provider_of(model) != "openai":
+        kwargs.update(llm_kwargs(model))
+        return kwargs
+    kwargs.pop("temperature", None)
+    kwargs["reasoning_effort"] = "none"
+    if "max_tokens" in kwargs:
+        kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
     return kwargs
 
 
@@ -243,8 +257,7 @@ def compact_history(chat_id, keep=24):
         resp = client_for(cheap).chat.completions.create(
             model=cheap,
             messages=[{"role": "user", "content": prompt}],
-            temperature=0.2,
-            **llm_kwargs(cheap),
+            **oai_compat(cheap, temperature=0.2),
         )
         text = (resp.choices[0].message.content or "").strip()
         if not text:
@@ -274,12 +287,10 @@ MODEL_ALIASES = {
     "gpt-6-luna": "gpt-6-luna",
     "terra": "gpt-6.1-terra",
     "gpt-6.1-terra": "gpt-6.1-terra",
-    "sol": "gpt-6.1-sol",
-    "gpt-6.1-sol": "gpt-6.1-sol",
 }
 MODEL_HELP = (
     "Modellar: `flash` (DeepSeek, arzon), `pro` (DeepSeek, kuchli), "
-    "`luna` (GPT-6, eng arzon), `terra`, `sol` (GPT, kuchliroq). "
+    "`luna` (GPT-6, eng arzon), `terra` (GPT, kuchliroq). "
     "Masalan: /model luna"
 )
 
@@ -2108,10 +2119,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "set_model",
-            "description": "Javob beradigan modelni almashtirish: flash/pro (DeepSeek), luna/terra/sol (OpenAI GPT).",
+            "description": "Javob beradigan modelni almashtirish: flash/pro (DeepSeek), luna/terra (OpenAI GPT).",
             "parameters": {
                 "type": "object",
-                "properties": {"model": {"type": "string", "enum": ["flash", "pro", "luna", "terra", "sol"]}},
+                "properties": {"model": {"type": "string", "enum": ["flash", "pro", "luna", "terra"]}},
                 "required": ["model"],
             },
         },
@@ -2442,9 +2453,7 @@ def verify_answer(question, answer, used, model):
                 {"role": "system", "content": "Sen tekshiruvchisan. Faqat OK yoki MUAMMO/TUZAT yozasan."},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.1,
-            max_tokens=500,
-            **llm_kwargs(model),
+            **oai_compat(model, temperature=0.1, max_tokens=500),
         )
         txt = (r.choices[0].message.content or "").strip()
         if not txt or txt.upper().startswith("OK"):
@@ -2466,7 +2475,9 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     has_image = isinstance(content, list) and any(
         p.get("type") == "image_url" for p in content
     )
-    model = VISION_MODEL if has_image else get_model(chat_id)
+    chosen = get_model(chat_id)
+    # GPT modellari rasmni o'zi ko'radi; DeepSeek'da rasm flash'ga ketadi
+    model = VISION_MODEL if (has_image and provider_of(chosen) == "deepseek") else chosen
     used = set()
     revisions = 0
     last_sig = None
@@ -2475,13 +2486,13 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     for _ in range(8):
         if status:
             status("javobni o'ylayapman")
-        kwargs = llm_kwargs(model)
+        kwargs = oai_compat(model, tools=TOOLS, temperature=0.4)
         resp = None
         last_error = None
         for attempt in range(3):
             try:
                 resp = client_for(model).chat.completions.create(
-                    model=model, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
+                    model=model, messages=messages, **kwargs
                 )
                 break
             except Exception as error:
@@ -2566,7 +2577,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
             "content": "Vosita chaqirmasdan, hozirgacha to'plangan ma'lumot asosida qisqa va aniq javob ber.",
         })
         r = client_for(model).chat.completions.create(
-            model=model, messages=messages, temperature=0.3, **llm_kwargs(model)
+            model=model, messages=messages, **oai_compat(model, temperature=0.3)
         )
         return r.choices[0].message.content or "Bajarolmadim — aniqroq yozib yuboring."
     except Exception as error:
@@ -2773,7 +2784,7 @@ def cmd_start(message):
         "xotira (faktlarni eslab qolaman), oddiy va takrorlanuvchi eslatmalar "
         "(«har kuni 9:00»), vazifalar ro'yxati, havolalarni ochish.\n\n"
         "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar, "
-        "/model flash|pro|luna|terra|sol — modelni almashtirish.\n\n"
+        "/model flash|pro|luna|terra — modelni almashtirish.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
     )
@@ -2929,7 +2940,7 @@ def on_voice(message):
         buf = io.BytesIO(data)
         buf.name = "voice.ogg"
         update("ovozni matnga o'giryapman")
-        tr = oai_client.audio.transcriptions.create(model="whisper-1", file=buf)
+        tr = oai_client.audio.transcriptions.create(model=TRANSCRIBE_MODEL, file=buf)
         text = (tr.text or "").strip()
         if not text:
             close()
