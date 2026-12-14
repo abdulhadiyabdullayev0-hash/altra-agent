@@ -3745,8 +3745,30 @@ if __name__ == "__main__":
             message = (f"⚠️ Safety Net: /health yoki state tekshiruvi xato ({type(error).__name__}: "
                        f"{str(error)[:100]}). Oxirgi yaxshi commit: {known}. "
                        "Avtomatik qaytarilmadi; Railway'da oxirgi ishlagan deployni tiklang.")
+        # Startup xabari cooldown: ketma-ket restartlarda har safar yubormaslik (3 daqiqa)
         try:
-            safe_send(OWNER_ID, message)
+            now_ts = time.time()
+            last_ts = 0.0
+            try:
+                if state_path.exists():
+                    last_ts = float(json.loads(state_path.read_text(encoding="utf-8")).get("last_startup_msg_ts") or 0)
+            except Exception:
+                last_ts = 0.0
+            if now_ts - last_ts < 180:
+                print("Startup xabari cooldown ichida — yuborilmadi", flush=True)
+            else:
+                safe_send(OWNER_ID, message)
+                try:
+                    state_path.parent.mkdir(parents=True, exist_ok=True)
+                    cur = {}
+                    if state_path.exists():
+                        cur = json.loads(state_path.read_text(encoding="utf-8")) or {}
+                    cur["last_startup_msg_ts"] = now_ts
+                    tmp = state_path.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(cur), encoding="utf-8")
+                    tmp.replace(state_path)
+                except Exception as state_err:
+                    print("Startup cooldown state xatosi:", type(state_err).__name__, flush=True)
         except Exception as error:
             print("Startup xabar xatosi:", type(error).__name__, flush=True)
 
