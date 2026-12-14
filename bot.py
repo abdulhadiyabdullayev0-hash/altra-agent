@@ -2695,9 +2695,9 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     last_sig = None
     repeats = 0
 
-    for step in range(6):
+    for step in range(12):
         if status:
-            status("🧭 Modul: " + module_label + " · Qadam " + str(step + 1) + "/6")
+            status("🧭 Modul: " + module_label + " · Qadam " + str(step + 1) + "/12")
         resp = None
         last_error = None
         for attempt in range(3):
