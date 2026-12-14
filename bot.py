@@ -2992,22 +2992,27 @@ def on_text(message):
     user_text = (message.text or "").strip()
     if not user_text:
         return
+
     bot.send_chat_action(message.chat.id, "typing")
-    threading.Thread(target=compact_history, args=(message.chat.id,), daemon=True).start()
     update, close = make_status(message.chat.id)
-    success = False
-    try:
-        answer = ask_ai(message.chat.id, message.from_user.id, user_text, status=update)
-        success = True
-    except Exception as error:
-        import traceback
-        traceback.print_exc()
-        print("ai error:", type(error).__name__, str(error)[:300], flush=True)
-        answer = f"Xato: {type(error).__name__}: {str(error)[:100]}"
-    close(success)
-    add_history(message.chat.id, "user", user_text)
-    add_history(message.chat.id, "assistant", answer)
-    safe_reply(message, answer)
+
+    def process_ai():
+        try:
+            threading.Thread(target=compact_history, args=(message.chat.id,), daemon=True).start()
+            answer = ask_ai(message.chat.id, message.from_user.id, user_text, status=update)
+            close(True)
+            add_history(message.chat.id, "user", user_text)
+            add_history(message.chat.id, "assistant", answer)
+            safe_reply(message, answer)
+        except Exception as error:
+            import traceback
+            traceback.print_exc()
+            print("ai error:", type(error).__name__, str(error)[:300], flush=True)
+            close(False)
+            safe_reply(message, f"Xato: {type(error).__name__}")
+
+    # AI ni alohida fonda ishga tushirish
+    threading.Thread(target=process_ai, daemon=True).start()
 
 
 @bot.message_handler(content_types=["photo"])
