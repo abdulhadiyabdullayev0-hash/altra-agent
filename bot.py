@@ -2794,6 +2794,29 @@ def save_active_task(chat_id, state):
 
 def route_tools(user_text, history, model, active_modules=None):
     """Kalit so'z va kichik klassifikator bilan so'rovga mos asboblarni tanlaydi."""
+    if callable(globals().get("mod_route_tools")):
+        try:
+            history_snippet = " ".join(
+                str(item.get("content") or "")[:400]
+                for item in (history or [])[-4:] if isinstance(item, dict)
+            )
+            active = active_modules or []
+            if any(name in ("github", "railway") for name in active) and not mod_dev_request(
+                user_text, active_module=next(name for name in active if name in ("github", "railway"))
+            ):
+                pass
+            else:
+                module_names = mod_route_tools(user_text, history_snippet)
+                if module_names:
+                    selected_names = set(module_names[:2])
+                    selected_names = {"page_read" if n == "http_request" else n for n in selected_names}
+                    available = [n for n in selected_names if n in TOOL_MODULES]
+                    if available:
+                        tool_names = set().union(*(TOOL_MODULES[n] for n in available))
+                        return [tool for tool in TOOLS if tool.get("function", {}).get("name") in tool_names]
+                    return []
+        except Exception as error:
+            print("modul router xatosi:", type(error).__name__, flush=True)
     text = str(user_text or "").casefold().replace("’", "'").replace("‘", "'")
     keywords = {
         "web_search": ("qidir", "izla", "yangilik", "narx", "internet", "web_search"),
