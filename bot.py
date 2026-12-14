@@ -28,6 +28,9 @@ MODEL = os.getenv("MODEL", "gpt-4o-mini")
 # deepseek-v4-pro rasmni ko'rmaydi — rasmlar flash'ga yuboriladi
 VISION_MODEL = os.getenv("VISION_MODEL", "deepseek-flash")
 BASE_URL = os.getenv("BASE_URL", "").strip()  # masalan https://api.deepseek.com
+# Ikkinchi provayder: OpenAI (gpt-* modellari). Kalit bo'lmasa — faqat DeepSeek.
+OAI_KEY = os.getenv("ALTRA_OPENAI_KEY", "")
+OAI_BASE = os.getenv("ALTRA_OPENAI_BASE", "https://api.openai.com/v1")
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 
 # Qo'llar: faqat o'z repo va o'z Railway loyihasi (boshqasiga ruxsat yo'q)
@@ -51,6 +54,27 @@ if not BOT_TOKEN or not OPENAI_API_KEY or not OWNER_ID:
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="Markdown")
 client = OpenAI(api_key=OPENAI_API_KEY, base_url=BASE_URL or None)
+oai_client = OpenAI(api_key=OAI_KEY, base_url=OAI_BASE) if OAI_KEY else None
+
+
+def provider_of(model):
+    return "openai" if str(model).startswith("gpt-") else "deepseek"
+
+
+def client_for(model):
+    if provider_of(model) == "openai":
+        if not oai_client:
+            raise RuntimeError("OpenAI kaliti yo'q (ALTRA_OPENAI_KEY)")
+        return oai_client
+    return client
+
+
+def llm_kwargs(model):
+    kwargs = {}
+    if provider_of(model) == "deepseek":
+        # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq
+        kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+    return kwargs
 DB = Path(DB_PATH)
 
 
@@ -176,14 +200,12 @@ def compact_history(chat_id, keep=24):
             + "Suhbat:\n"
             + chunk
         )
-        kwargs = {}
-        if "deepseek" in BASE_URL:
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
-        resp = client.chat.completions.create(
-            model="deepseek-flash" if "deepseek" in BASE_URL else MODEL,
+        cheap = "gpt-6-luna" if oai_client else "deepseek-flash"
+        resp = client_for(cheap).chat.completions.create(
+            model=cheap,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
-            **kwargs,
+            **llm_kwargs(cheap),
         )
         text = (resp.choices[0].message.content or "").strip()
         if not text:
@@ -209,7 +231,18 @@ MODEL_ALIASES = {
     "pro": "deepseek-v4-pro",
     "deepseek-flash": "deepseek-flash",
     "deepseek-v4-pro": "deepseek-v4-pro",
+    "luna": "gpt-6-luna",
+    "gpt-6-luna": "gpt-6-luna",
+    "terra": "gpt-6.1-terra",
+    "gpt-6.1-terra": "gpt-6.1-terra",
+    "sol": "gpt-6.1-sol",
+    "gpt-6.1-sol": "gpt-6.1-sol",
 }
+MODEL_HELP = (
+    "Modellar: `flash` (DeepSeek, arzon), `pro` (DeepSeek, kuchli), "
+    "`luna` (GPT-6, eng arzon), `terra`, `sol` (GPT, kuchliroq). "
+    "Masalan: /model luna"
+)
 
 
 def get_model(chat_id):
@@ -224,7 +257,12 @@ def set_model(chat_id, name):
     name = (name or "").strip().lower()
     model = MODEL_ALIASES.get(name)
     if not model:
-        return "Modellar: `flash` (arzon, tez) yoki `pro` (kuchli, qimmatroq). Masalan: /model pro"
+        return MODEL_HELP
+    if provider_of(model) == "openai" and not oai_client:
+        return (
+            "OpenAI kaliti hali o'rnatilmagan. Avval kalitni yuboring — "
+            "ALTRA_OPENAI_KEY sifatida yozaman, keyin bu model ishlaydi."
+        )
     with db() as conn:
         conn.execute(
             "INSERT INTO settings(key, value) VALUES (?,?)"
@@ -2031,10 +2069,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "set_model",
-            "description": "Javob beradigan modelni almashtirish: flash (arzon, tez) yoki pro (kuchli, qimmatroq).",
+            "description": "Javob beradigan modelni almashtirish: flash/pro (DeepSeek), luna/terra/sol (OpenAI GPT).",
             "parameters": {
                 "type": "object",
-                "properties": {"model": {"type": "string", "enum": ["flash", "pro"]}},
+                "properties": {"model": {"type": "string", "enum": ["flash", "pro", "luna", "terra", "sol"]}},
                 "required": ["model"],
             },
         },
@@ -2359,10 +2397,7 @@ def verify_answer(question, answer, used, model):
         "\nJAVOB: " + answer[:3000]
     )
     try:
-        kwargs = {}
-        if "deepseek" in BASE_URL:
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
-        r = client.chat.completions.create(
+        r = client_for(model).chat.completions.create(
             model=model,
             messages=[
                 {"role": "system", "content": "Sen tekshiruvchisan. Faqat OK yoki MUAMMO/TUZAT yozasan."},
@@ -2370,7 +2405,7 @@ def verify_answer(question, answer, used, model):
             ],
             temperature=0.1,
             max_tokens=500,
-            **kwargs,
+            **llm_kwargs(model),
         )
         txt = (r.choices[0].message.content or "").strip()
         if not txt or txt.upper().startswith("OK"):
@@ -2401,15 +2436,12 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     for _ in range(8):
         if status:
             status("javobni o'ylayapman")
-        kwargs = {}
-        if "deepseek" in BASE_URL:
-            # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq javob
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        kwargs = llm_kwargs(model)
         resp = None
         last_error = None
         for attempt in range(3):
             try:
-                resp = client.chat.completions.create(
+                resp = client_for(model).chat.completions.create(
                     model=model, messages=messages, tools=TOOLS, temperature=0.4, **kwargs
                 )
                 break
@@ -2490,14 +2522,13 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
 
     # Chel limiti tugadi — vositalarsiz yakuniy javob so'raymiz
     try:
-        kwargs = {}
-        if "deepseek" in BASE_URL:
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         messages.append({
             "role": "user",
             "content": "Vosita chaqirmasdan, hozirgacha to'plangan ma'lumot asosida qisqa va aniq javob ber.",
         })
-        r = client.chat.completions.create(model=model, messages=messages, temperature=0.3, **kwargs)
+        r = client_for(model).chat.completions.create(
+            model=model, messages=messages, temperature=0.3, **llm_kwargs(model)
+        )
         return r.choices[0].message.content or "Bajarolmadim — aniqroq yozib yuboring."
     except Exception as error:
         print("fallback xatosi:", error, flush=True)
@@ -2704,7 +2735,7 @@ def cmd_start(message):
         "xotira (faktlarni eslab qolaman), oddiy va takrorlanuvchi eslatmalar "
         "(«har kuni 9:00»), vazifalar ro'yxati, havolalarni ochish.\n\n"
         "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar, "
-        "/model flash|pro — modelni almashtirish.\n\n"
+        "/model flash|pro|luna|terra|sol — modelni almashtirish.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
     )
@@ -2739,8 +2770,7 @@ def cmd_model(message):
     if len(parts) == 1:
         bot.reply_to(
             message,
-            f"Hozirgi model: `{get_model(message.chat.id)}`\n\n"
-            "Almashtirish: `/model flash` (arzon, tez) yoki `/model pro` (kuchli).",
+            f"Hozirgi model: `{get_model(message.chat.id)}`\n\n" + MODEL_HELP,
         )
         return
     bot.reply_to(message, set_model(message.chat.id, parts[1]))
@@ -2857,7 +2887,7 @@ if __name__ == "__main__":
     seed_facts()
     migrate_facts()
     threading.Thread(target=reminder_loop, daemon=True).start()
-    print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}")
+    print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}")
     while True:
         try:
             bot.infinity_polling(timeout=60, long_polling_timeout=30)
