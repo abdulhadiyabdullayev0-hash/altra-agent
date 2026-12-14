@@ -2988,7 +2988,6 @@ def cmd_model(message):
 @bot.message_handler(func=lambda m: True, content_types=["text"])
 def on_text(message):
     if not is_owner(message):
-        bot.reply_to(message, "Bu bot shaxsiy.")
         return
     user_text = (message.text or "").strip()
     if not user_text:
