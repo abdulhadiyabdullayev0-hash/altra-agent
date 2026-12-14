@@ -2222,6 +2222,25 @@ def run_tool(name, args, chat_id, user_id):
         return tool_web_search(args.get("query", ""), max(1, min(limit, 10)))
     if name == "fetch_url":
         return tool_fetch_url(args.get("url", ""))
+    if name == "http_request":
+        try:
+            url = _s(args.get("url"))
+            method = _s(args.get("method") or "GET").upper()
+            headers = args.get("headers") or {}
+            body = args.get("body")
+            if not url.startswith(("http://", "https://")):
+                return "HTTP xato: URL http:// yoki https:// bilan boshlanishi kerak."
+            if not isinstance(headers, dict):
+                return "HTTP xato: headers obyekt bo'lishi kerak."
+            options = {"headers": headers, "timeout": 25}
+            if isinstance(body, (dict, list)):
+                options["json"] = body
+            elif body is not None:
+                options["data"] = str(body)
+            response = requests.request(method, url, **options)
+            return f"HTTP {response.status_code}\n{response.text[:10000]}"
+        except Exception as error:
+            return f"HTTP xato: {type(error).__name__}: {str(error)[:200]}"
     if name == "remember":
         remember_fact(args.get("key", "")[:80], args.get("value", "")[:800])
         return "Yozildi."
