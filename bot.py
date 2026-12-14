@@ -3275,6 +3275,26 @@ if __name__ == "__main__":
     _api = globals().get("run_api_server")
     if callable(_api):
         start_bg("api_server", _api)
+
+    def startup_health_check():
+        try:
+            time.sleep(15)
+            port = int(os.getenv("PORT", "8080"))
+            response = requests.get(f"http://127.0.0.1:{port}/health", timeout=10)
+            if response.status_code != 200:
+                message = f"⚠️ Startup /health xato: HTTP {response.status_code}"
+            elif response.json().get("ok") is not True:
+                message = "⚠️ Startup /health xato: ok true emas"
+            else:
+                message = "✅ Yangi versiya ishga tushdi, /health 200"
+        except Exception as error:
+            message = f"⚠️ Startup /health xato: {type(error).__name__}"
+        try:
+            safe_send(OWNER_ID, message)
+        except Exception as error:
+            print("Startup xabar xatosi:", type(error).__name__, flush=True)
+
+    threading.Thread(target=startup_health_check, daemon=True).start()
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}")
     while True:
         try:
