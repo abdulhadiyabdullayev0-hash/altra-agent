@@ -30,8 +30,9 @@ def route_tools(text: str, history_snippet: str = "") -> list:
     h = _norm(history_snippet)
     both = f"{t} {h}"
 
-    # 1) Kod / GitHub / loyiha / speakly
-    if any(w in both for w in ("speakly", "github", "repo", "bot.py", "push", "deploy", "loyiha", "kod")):
+    # 1) Kod / GitHub / loyiha / speakly — railway ham doim birga.
+    if any(w in both for w in ("speakly", "github", "repo", "bot.py", "push", "deploy", "loyiha", "kod",
+                               "railway", "service", "servis", "env", "rw_")):
         return ["github", "railway"][:MAX_MODULES]
 
     # 2) Health / HTTP / endpoint tekshiruv
