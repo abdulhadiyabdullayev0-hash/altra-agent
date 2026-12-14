@@ -3412,24 +3412,42 @@ if __name__ == "__main__":
     skills_init()
     seed_facts()
     migrate_facts()
+    pinned_key = "altra-bot"
+    if not (REC_DIR / f"{slugify(pinned_key)}.md").exists():
+        remember_fact(pinned_key, "@abdulhadiyai_bot — ALTRA shaxsiy agent boti.")
     start_bg("reminder_loop", reminder_loop)
     _api = globals().get("run_api_server")
     if callable(_api):
         start_bg("api_server", _api)
 
     def startup_health_check():
+        # DB_PATH/MEM_DIR must be on a Railway volume for state to survive deploys.
+        state_path = Path(os.getenv("SAFETY_STATE_PATH", str(MEM_DIR / "safety_state.json")))
+        previous = None
         try:
+            if state_path.exists():
+                previous = json.loads(state_path.read_text(encoding="utf-8")).get("last_good_sha")
             time.sleep(15)
             port = int(os.getenv("PORT", "8080"))
             response = requests.get(f"http://127.0.0.1:{port}/health", timeout=10)
             if response.status_code != 200:
-                message = f"⚠️ Startup /health xato: HTTP {response.status_code}"
-            elif response.json().get("ok") is not True:
-                message = "⚠️ Startup /health xato: ok true emas"
-            else:
+                raise RuntimeError(f"HTTP {response.status_code}")
+            if response.json().get("ok") is not True:
+                raise RuntimeError("ok true emas")
+            sha = os.getenv("RAILWAY_GIT_COMMIT_SHA", "").strip()
+            if sha:
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = state_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"last_good_sha": sha}), encoding="utf-8")
+                tmp.replace(state_path)
                 message = "✅ Yangi versiya ishga tushdi, /health 200"
+            else:
+                message = "⚠️ /health 200, lekin commit SHA topilmadi; last_good_sha yangilanmadi."
         except Exception as error:
-            message = f"⚠️ Startup /health xato: {type(error).__name__}"
+            known = previous if previous else "mavjud emas"
+            message = (f"⚠️ Safety Net: /health yoki state tekshiruvi xato ({type(error).__name__}: "
+                       f"{str(error)[:100]}). Oxirgi yaxshi commit: {known}. "
+                       "Avtomatik qaytarilmadi; Railway'da oxirgi ishlagan deployni tiklang.")
         try:
             safe_send(OWNER_ID, message)
         except Exception as error:
