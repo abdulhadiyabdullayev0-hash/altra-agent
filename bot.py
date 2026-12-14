@@ -75,6 +75,45 @@ def llm_kwargs(model):
         # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq
         kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
     return kwargs
+
+
+def _chunks(text, size=3800):
+    text = str(text or "")
+    out = []
+    while text:
+        if len(text) <= size:
+            out.append(text)
+            break
+        cut = text.rfind("\n", 0, size)
+        if cut < size // 2:
+            cut = size
+        out.append(text[:cut])
+        text = text[cut:].lstrip("\n")
+    return out or [""]
+
+
+def safe_send(chat_id, text, reply_to=None):
+    """Markdown buzilsa — o'sha matnni oddiy rejimda qayta yuboradi. Uzunini bo'ladi."""
+    for part in _chunks(text):
+        try:
+            if reply_to is not None:
+                bot.reply_to(reply_to, part, parse_mode="Markdown")
+            else:
+                bot.send_message(chat_id, part, parse_mode="Markdown")
+        except Exception as error:
+            msg = str(error)
+            print("send xatosi:", msg[:200], flush=True)
+            plain = "can't parse entities" in msg or "Bad Request" in msg
+            if not plain:
+                raise
+            if reply_to is not None:
+                bot.reply_to(reply_to, part, parse_mode="")
+            else:
+                bot.send_message(chat_id, part, parse_mode="")
+
+
+def safe_reply(message, text):
+    safe_send(message.chat.id, text, reply_to=message)
 DB = Path(DB_PATH)
 
 
@@ -545,7 +584,7 @@ def reminder_loop():
                 ).fetchall()
                 for r in rows:
                     try:
-                        bot.send_message(r["chat_id"], f"⏰ *Eslatma:* {r['text']}")
+                        safe_send(r["chat_id"], f"⏰ *Eslatma:* {r['text']}")
                     except Exception as error:
                         print("eslatma yuborilmadi:", error)
                     if r["repeat"] == "daily":
@@ -2553,16 +2592,15 @@ def job_start(chat_id, user_id, task):
 
     def worker():
         try:
-            bot.send_message(chat_id, f"🛠 Fonda boshlandi: {task[:150]}")
+            safe_send(chat_id, f"🛠 Fonda boshlandi: {task[:150]}")
             answer = ask_ai(chat_id, user_id, task, status=None)
             add_history(chat_id, "user", f"[fon] {task}")
             add_history(chat_id, "assistant", answer)
-            text = answer if len(answer) <= 3900 else answer[:3900] + "…"
-            bot.send_message(chat_id, "✅ Fonda tugadi:\n\n" + text)
+            safe_send(chat_id, "✅ Fonda tugadi:\n\n" + answer)
         except Exception as error:
             print("job xatosi:", type(error).__name__, str(error)[:200], flush=True)
             try:
-                bot.send_message(
+                safe_send(
                     chat_id, f"⚠️ Fonda xato: {type(error).__name__}: {str(error)[:150]}"
                 )
             except Exception:
@@ -2797,7 +2835,7 @@ def on_text(message):
     close()
     add_history(message.chat.id, "user", user_text)
     add_history(message.chat.id, "assistant", answer)
-    bot.reply_to(message, answer)
+    safe_reply(message, answer)
 
 
 @bot.message_handler(content_types=["photo"])
@@ -2824,7 +2862,7 @@ def on_photo(message):
     close()
     add_history(message.chat.id, "user", f"[rasm] {caption}")
     add_history(message.chat.id, "assistant", answer)
-    bot.reply_to(message, answer)
+    safe_reply(message, answer)
 
 
 @bot.message_handler(content_types=["document"])
@@ -2869,14 +2907,44 @@ def on_document(message):
     close()
     add_history(message.chat.id, "user", f"[fayl] {doc.file_name} {caption}".strip())
     add_history(message.chat.id, "assistant", answer)
-    bot.reply_to(message, answer)
+    safe_reply(message, answer)
 
 
-@bot.message_handler(content_types=["voice"])
+@bot.message_handler(content_types=["voice", "audio"])
 def on_voice(message):
     if not is_owner(message):
         return
-    bot.reply_to(message, "Ovozli xabarni hali tushunmayman — matn yoki rasm yuboring.")
+    if not oai_client:
+        bot.reply_to(
+            message,
+            "Ovozli xabarni hozir tushunmayman. Ovoz OpenAI kaliti qo'shilgach ishlaydi — "
+            "hozir matn yoki rasm yuboring.",
+        )
+        return
+    bot.send_chat_action(message.chat.id, "typing")
+    update, close = make_status(message.chat.id)
+    try:
+        audio = message.voice or message.audio
+        data = download(audio.file_id)
+        buf = io.BytesIO(data)
+        buf.name = "voice.ogg"
+        update("ovozni matnga o'giryapman")
+        tr = oai_client.audio.transcriptions.create(model="whisper-1", file=buf)
+        text = (tr.text or "").strip()
+        if not text:
+            close()
+            bot.reply_to(message, "Ovozdan matn chiqmadi — qayta yuboring.")
+            return
+        answer = ask_ai(message.chat.id, message.from_user.id, f"[ovoz] {text}", status=update)
+    except Exception as error:
+        print("voice error:", type(error).__name__, str(error)[:200], flush=True)
+        close()
+        bot.reply_to(message, f"Ovozni o'qiy olmadim: {type(error).__name__}.")
+        return
+    close()
+    add_history(message.chat.id, "user", f"[ovoz] {text}")
+    add_history(message.chat.id, "assistant", answer)
+    safe_reply(message, answer)
 
 
 # ---------------------------------------------------------------- main
