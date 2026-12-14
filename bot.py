@@ -2739,7 +2739,7 @@ TOOL_MODULES = {
     "media_files": {"fetch_url", "http_request"},
     "memory_tasks": {"remember", "recall", "set_reminder", "list_reminders", "add_task", "list_tasks", "done_task"},
     "github": {"repo_list", "repo_search", "repo_read", "repo_write", "repo_edit", "py_check", "gh_repos", "gh_create", "publish_site", "set_menu_button"},
-    "railway": {"env_get", "env_set", "rw_projects", "rw_tree", "rw_create_project", "rw_create_service", "rw_set_vars", "rw_domains", "deploy_status", "deploy_logs", "deploy_now", "deploy_watch", "deploy_back", "deploy_history"},
+    "railway": {"env_get", "env_set", "rw_projects", "rw_tree", "rw_create_project", "rw_create_service", "rw_set_vars", "rw_domains", "deploy_status", "deploy_logs", "deploy_now", "deploy_watch", "deploy_back", "deploy_history", "http_request"},
     "dns_cloudflare": {"cf_zones", "cf_dns_list", "cf_dns_set", "site_check", "dns_lookup", "rw_domains"},
     "skills": {"skill_list", "skill_read"},
     "core": {"recall", "web_search", "set_model", "background_task", "list_jobs"},
