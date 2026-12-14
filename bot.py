@@ -276,6 +276,22 @@ SEED_SKILLS = {
 5. Deploy va kuzatish — «deploy-tartibi» qo'llanmasi bo'yicha.
 6. Foydalanuvchiga: nima buzilgan, nima o'zgargan, natija qanday tekshirilgan.
 """,
+    "mini-ilova": """# Telegram mini ilovasi
+
+1. Aniqlashtir: mavzu, 2-4 bo'lim, til. Uzun so'rov bo'lmasin — 2-3 savol.
+2. Bitta index.html yoz. <head> ichiga:
+   <script src="https://telegram.org/js/telegram-web-app.js"></script>
+   Skript yuklangach Telegram.WebApp.ready() va expand() chaqir.
+   Uslubni Telegram theme (themeParams) bilan moslashtir: fon va matn rangini JS'dan ol.
+   Viewport: <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+   Tugmalar barmoq bilan bosishga qulay bo'lsin (kamida 44px).
+3. publish_site(name, html) — HTTPS havola oladi.
+4. http_request bilan havolani tekshir (200).
+5. set_menu_button(url, "Ochish") — botning menyu tugmasiga bog'laydi.
+6. Egaga ayt: botni ochib, pastdagi menyu tugmasini bossin.
+7. Cheklov: backend yo'q — ma'lumot saqlanmaydi, foydalanuvchi tekshirilmaydi.
+   Baza/login kerak bo'lsa — Railway'da FastAPI servis, initData ni HMAC bilan tekshirish.
+""",
     "sayt-yasash": """# Sayt yasash
 
 1. Egasidan aniqlashtir: nom, til, bo'limlar, rang, kerakli havolalar. Ortiqcha savol berma —
@@ -1082,6 +1098,33 @@ def publish_site(name, html, description=""):
     )
 
 
+def set_menu_button(url, text="Ochish"):
+    """O'z botining menyu tugmasini mini-ilova havolasiga bog'laydi."""
+    if not BOT_TOKEN:
+        return "Bot tokeni yo'q."
+    url = (url or "").strip()
+    if not url.startswith("https://"):
+        return "Mini ilova HTTPS havola bo'lishi kerak."
+    r = requests.post(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/setChatMenuButton",
+        json={
+            "menu_button": {
+                "type": "web_app",
+                "text": (text or "Ochish")[:30],
+                "web_app": {"url": url},
+            }
+        },
+        timeout=20,
+    )
+    try:
+        data = r.json()
+    except Exception:
+        data = {}
+    if data.get("ok"):
+        return f"Menyu tugmasi qo'yildi: «{(text or 'Ochish')[:30]}» → {url}"
+    return f"Qo'yilmadi: {data.get('description') or r.status_code}"
+
+
 def _rw_headers():
     if RW_TOKEN.startswith("rlwy_proj_"):
         return {"Project-Access-Token": RW_TOKEN, "Content-Type": "application/json"}
@@ -1739,6 +1782,24 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "set_menu_button",
+            "description": (
+                "O'z botining menyu tugmasini mini-ilova havolasiga bog'lash "
+                "(Telegram WebApp)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "https havola"},
+                    "text": {"type": "string", "description": "tugma yozuvi"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "rw_projects",
             "description": "Railway'dagi barcha loyihalar ro'yxati.",
             "parameters": {"type": "object", "properties": {}},
@@ -2074,6 +2135,8 @@ def run_tool(name, args, chat_id, user_id):
         return publish_site(
             args.get("name"), args.get("html"), args.get("description", "")
         )
+    if name == "set_menu_button":
+        return set_menu_button(args.get("url"), args.get("text", "Ochish"))
     if name == "rw_projects":
         return rw_projects()
     if name == "rw_tree":
@@ -2274,7 +2337,7 @@ CODE_WORDS = (
 
 def needs_verify(used, text):
     if used & {"repo_write", "gh_create", "rw_create_project", "rw_set_vars",
-               "deploy_now", "deploy_back"}:
+               "deploy_now", "deploy_back", "publish_site", "set_menu_button"}:
         return True
     t = (text or "").lower()
     return any(w in t for w in CODE_WORDS)
@@ -2517,6 +2580,7 @@ TOOL_LABELS = {
     "gh_repos": ("GitHub repolarni ko'ryapman", None),
     "gh_create": ("GitHub repo yaratyapman", "name"),
     "publish_site": ("sayt chiqaryapman", "name"),
+    "set_menu_button": ("menyu tugmasini qo'yyapman", None),
     "rw_projects": ("Railway loyihalarini ko'ryapman", None),
     "rw_tree": ("Railway loyiha tuzilmasini ko'ryapman", None),
     "rw_create_project": ("Railway loyiha yaratyapman", "name"),
