@@ -127,7 +127,30 @@ def safe_send(chat_id, text, reply_to=None):
 
 
 def safe_reply(message, text):
-    safe_send(message.chat.id, text, reply_to=message)
+    from html import escape
+
+    def inline(value):
+        pieces = re.split(r'(\*\*[^*\n]+\*\*)', value)
+        return ''.join('<b>' + escape(piece[2:-2]) + '</b>'
+                       if piece.startswith('**') and piece.endswith('**')
+                       else escape(piece) for piece in pieces)
+
+    link = re.compile(r'\[([^\]\n]+)\]\((https?://[^\s()]+)\)')
+    for part in _chunks(text):
+        rendered = []
+        pos = 0
+        for match in link.finditer(part):
+            rendered.append(inline(part[pos:match.start()]))
+            rendered.append('<a href="' + escape(match.group(2), quote=True) + '">'
+                            + inline(match.group(1)) + '</a>')
+            pos = match.end()
+        rendered.append(inline(part[pos:]))
+        try:
+            bot.reply_to(message, ''.join(rendered), parse_mode="HTML")
+        except Exception as error:
+            if "can't parse entities" not in str(error).lower():
+                raise
+            bot.reply_to(message, part, parse_mode="")
 DB = Path(DB_PATH)
 
 
