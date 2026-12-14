@@ -2621,16 +2621,25 @@ def route_tools(user_text, history, model):
     code_words = ("repo_list", "repo_search", "repo_read", "repo_edit", "repo_write", "py_check", "bot.py", "github", "push", "router", "persona", "kod", "repo", "agent", "dastur", "funksiya", "xato", "error", "bug", "tuzat", "tekshir", "check")
     health_words = ("health", "http", "url", "endpoint", "holat")
     deploy_words = ("deploy", "railway", "ishga tush", "rollback", "health", "log")
-    if any(word in text for word in code_words):
+    code_targets = ("repo", "github", "bot.py", "kod", "dastur", "funksiya", "router", "persona", "push", "py_check")
+    code_request = any(word in text for word in code_targets) or any(
+        name in text for name in ("repo_list", "repo_search", "repo_read", "repo_edit", "repo_write")
+    )
+    dns_request = any(word in text for word in ("dns", "cloudflare", "domen", "domain", "cname", "nameserver"))
+    if code_request:
         selected = ["github"]
         if any(word in text for word in deploy_words):
             selected.append("railway")
-    elif any(word in text for word in ("dns", "cloudflare", "domen", "domain", "cname", "nameserver")):
+    elif dns_request:
         selected = ["dns_cloudflare"]
+        if any(word in text for word in deploy_words):
+            selected.append("railway")
     elif any(word in text for word in health_words):
         selected = ["railway"]
     else:
         selected = [name for name, words in keywords.items() if any(word in text for word in words)][:2]
+        if not selected and any(word in text for word in code_words):
+            selected = ["github"]
     # Faqat noaniq so'rovlar tasniflanadi; aniq modullarga boshqasi qo'shilmaydi.
     if not selected:
         try:
