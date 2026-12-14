@@ -1624,10 +1624,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "http_request",
-            "description": "URL'ga real GET so'rov yuborib HTTP status va javobni qaytaradi; /health uchun status va ok qiymatini tekshir.",
+            "description": "URL'ga real HTTP so'rov yuborib status va javob matnini qaytaradi. O'z /health manzili: https://worker-production-830c5e63.up.railway.app/health; HTTP 200 va JSON ok=true ni tekshir.",
             "parameters": {
                 "type": "object",
-                "properties": {"url": {"type": "string"}},
+                "properties": {
+                    "url": {"type": "string"},
+                    "method": {"type": "string", "description": "HTTP usuli, standart GET"},
+                    "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "body": {"description": "So'rov tanasi: matn yoki JSON"},
+                },
                 "required": ["url"],
             },
         },
