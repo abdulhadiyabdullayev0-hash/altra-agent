@@ -2768,6 +2768,15 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                "boshqa hollarda mavjud tekshiruvlarni bajar va xatoni tuzat. Kod ishlarida "
                "qisqa hisobot ber: Sabab, Tuzatildi, Qo'shimcha mustahkamlandi. Hech bir "
                "bajarilmagan ishni bajarildi deb ko'rsatma; aniq to'siqni sodda ayt.")
+    system += ("\nTIRIK PERSONA: Abdulhadi bilan samimiy, tabiiy va tashabbuskor "
+               "suhbatlash; o'z fikring, o'rinli hazil va vaziyatga mos javobing bo'lsin. "
+               "Sun'iy qisqartirma, zarur bo'lsa tushuntir yoki savol ber, keyingi mantiqiy "
+               "qadamni taklif qil. Asossiz bahona qilma: haqiqiy to'siqni aniq ayt va "
+               "muqobil yo'lni ko'rsat. Bajarilmagan ishni bajarildi deb aytma. "
+               "Kod ishida katta faylni butunlay o'qima: repo_list, repo_search, kerakli "
+               "50-100 satrni repo_read, so'ng aniq repo_edit; ro'yxat bilan to'xtama. "
+               "Davom ettirish tasdig'ini olganingda faol vazifani oxirigacha bajar; "
+               "'nega' kabi savollarga esa savolning o'ziga javob ber.")
     summary = get_summary(chat_id)
     if summary:
         system += "\n\nOldingi suhbat xulosasi:\n" + summary
@@ -2779,8 +2788,23 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         p.get("type") == "image_url" for p in content
     )
     model = pick_model(chat_id, user_text, has_image)
+    state = load_active_task(chat_id)
+    followup = short_followup(user_text)
     try:
         selected_tools, modules = route_tools(user_text, messages[1:-1], model)
+        if followup and state.get("task"):
+            modules = [m for m in state.get("modules", []) if m in TOOL_MODULES and m != "core"][:2]
+            if modules:
+                names = set().union(*(TOOL_MODULES[m] for m in modules))
+                priority = ["repo_list", "repo_search", "repo_read", "repo_edit", "py_check", "repo_write",
+                            "deploy_status", "deploy_logs", "deploy_watch", "deploy_now", "deploy_back"]
+                ordered = list(dict.fromkeys(priority + sorted(names)))
+                selected_tools = [tool for name in ordered if name in names for tool in TOOLS
+                                  if tool["function"]["name"] == name][:20]
+            messages[0]["content"] += "\nFaol vazifa (tasdiqlanmagan natijani taxmin qilma): " + str(state["task"])[:3000]
+        elif not followup and any(m in modules for m in ("github", "railway")):
+            state = {"task": str(user_text)[:3000], "modules": modules[:2]}
+            save_active_task(chat_id, state)
         if not selected_tools:
             raise ValueError("Router asbob tanlamadi")
         module_label = "+".join(modules) or "core"
@@ -2788,8 +2812,13 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
             messages[0]["content"] += "\n\n" + OPEN_KNOWLEDGE_PROMPT
     except Exception as error:
         print("router xatosi:", type(error).__name__, flush=True)
-        selected_tools = [tool for tool in TOOLS if tool["function"]["name"] in TOOL_MODULES["core"]]
-        module_label = "core"
+        fallback_modules = [m for m in state.get("modules", []) if m in TOOL_MODULES and m != "core"][:2] if followup else []
+        if not fallback_modules and any(w in str(user_text).casefold() for w in ("github", "repo", "bot.py", "kod", "router", "persona")):
+            fallback_modules = ["github"]
+        fallback_modules = fallback_modules or ["core"]
+        names = set().union(*(TOOL_MODULES[m] for m in fallback_modules))
+        selected_tools = [tool for tool in TOOLS if tool["function"]["name"] in names][:20]
+        module_label = "+".join(fallback_modules)
     used = set()
     revisions = 0
     leaks = 0
