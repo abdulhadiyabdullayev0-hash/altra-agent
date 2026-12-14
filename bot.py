@@ -2443,7 +2443,8 @@ Qoidalar:
   faqat o'rnatilgan/o'rnatilmaganini aytadi.
 - Har qanday kod o'zgarishidan keyin deploydan OLDIN py_check bilan sintaksisni tekshir.
 - Deploy'ni faqat ega so'raganda yoki o'z tuzatishingni tekshirish uchun ishlat, va natijani ayt.
-- O'ZINI TUZATISH: kod push qilib deploy boshlangach deploy_watch bilan tugashini kut.
+- O'ZINI TUZATISH: o'zingning bot.py fayling push qilinsa, deployni kutma, darhol javob yop.
+  Boshqa hollarda kod push qilib deploy boshlangach deploy_watch bilan tugashini kut.
   Agar FAILED/CRASHED bo'lsa — loglardan xatoni top, repo_edit bilan tuzat, py_check,
   yana deploy — ko'pi bilan 2 urinish. Ikkinchisida ham buzilsa deploy_back bilan
   oxirgi ishlagan versiyaga qaytar va egaga aniq ayt: nima buzildi, nima qaytarildi.
