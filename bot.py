@@ -3773,6 +3773,17 @@ if __name__ == "__main__":
             print("Startup xabar xatosi:", type(error).__name__, flush=True)
 
     threading.Thread(target=startup_health_check, daemon=True).start()
+    try:
+        print(
+            "MODULLAR:",
+            "persona=", ("bor" if globals().get("MOD_PERSONA") else "yo'q"),
+            "router=", ("bor" if globals().get("mod_route_tools") else "yo'q"),
+            "railway=", ("bor" if globals().get("RAILWAY_TOOLS") else "yo'q"),
+            "github=", ("bor" if globals().get("GITHUB_TOOLS") else "yo'q"),
+            flush=True,
+        )
+    except Exception as _mod_log_err:
+        print("MODULLAR log xatosi:", _mod_log_err, flush=True)
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}")
     while True:
         try:
