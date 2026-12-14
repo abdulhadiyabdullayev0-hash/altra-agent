@@ -2917,7 +2917,7 @@ def route_tools(user_text, history, model, active_modules=None):
         if any(x in text for x in ("yarat", "yangi", "sayt", "pages")):
             priority += ["publish_site", "gh_create", "gh_repos"]
     if "railway" in selected:
-        priority += ["deploy_status", "deploy_logs", "deploy_watch", "deploy_now", "deploy_back", "rw_projects", "rw_tree", "rw_domains", "env_get", "env_set", "rw_set_vars", "rw_create_project", "deploy_history"]
+        priority += ["deploy_status", "deploy_logs", "deploy_watch", "deploy_now", "deploy_back", "rw_projects", "rw_tree", "rw_domains", "env_get", "env_set", "rw_set_vars", "rw_create_project", "rw_create_service", "deploy_history", "http_request"]
         if any(x in text for x in ("token", "kalit", "env", "secret")):
             priority += ["env_set", "env_get", "rw_set_vars", "rw_projects", "rw_tree"]
     # Faqat haqiqiy HTTP/health so'rovida qo'shimcha HTTP asbobi beriladi.
