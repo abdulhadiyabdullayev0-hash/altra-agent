@@ -947,6 +947,66 @@ def gh_create(name, private=True, description=""):
     return f"Yaratilmadi: {r.status_code} {r.text[:200]}"
 
 
+def publish_site(name, html, description=""):
+    """Statik sayt: GitHub repo yaratadi, index.html yozadi va Pages'ni yoqadi."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    name = re.sub(r"[^a-z0-9-]+", "-", (name or "").lower()).strip("-")[:50]
+    if not name:
+        return "Sayt nomi kerak (lotin harflar bilan)."
+    html = (html or "").strip()
+    if not html:
+        return "HTML bo'sh."
+    r = requests.post(
+        "https://api.github.com/user/repos",
+        headers=_gh_headers(),
+        json={
+            "name": name,
+            "private": False,
+            "description": description or "",
+            "auto_init": True,
+        },
+        timeout=30,
+    )
+    if r.status_code == 201:
+        target = r.json()["full_name"]
+        branch = r.json().get("default_branch") or "main"
+    elif r.status_code == 422:
+        me = requests.get(
+            "https://api.github.com/user", headers=_gh_headers(), timeout=30
+        ).json()
+        target = f"{me.get('login')}/{name}"
+        info = requests.get(
+            f"https://api.github.com/repos/{target}", headers=_gh_headers(), timeout=30
+        )
+        if info.status_code != 200:
+            return f"Repo topilmadi: {target}"
+        branch = info.json().get("default_branch") or "main"
+    else:
+        return f"Repo yaratilmadi: {r.status_code} {r.text[:200]}"
+
+    w = repo_write("index.html", html, "sayt: index", repo=target)
+    if w.startswith("TO'XTATILDI") or w.startswith("Yozilmadi"):
+        return w
+
+    p = requests.post(
+        f"https://api.github.com/repos/{target}/pages",
+        headers=_gh_headers(),
+        json={"source": {"branch": branch, "path": "/"}},
+        timeout=30,
+    )
+    if p.status_code not in (201, 204, 409):
+        return (
+            f"Fayl yozildi, lekin Pages yoqilmadi: {p.status_code} {p.text[:150]}. "
+            "GitHub'da Settings → Pages → main branch ni qo'lda tanlash kerak."
+        )
+    owner = target.split("/")[0]
+    return (
+        f"Sayt tayyor: https://{owner}.github.io/{name}/ — Pages birinchi marta "
+        "1-2 daqiqada ko'tariladi. Maxsus domen kerak bo'lsa cf_dns_set bilan CNAME ber."
+    )
+
+
 def _rw_headers():
     if RW_TOKEN.startswith("rlwy_proj_"):
         return {"Project-Access-Token": RW_TOKEN, "Content-Type": "application/json"}
@@ -1585,6 +1645,25 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "publish_site",
+            "description": (
+                "Statik saytni noldan chiqarish: repo yaratadi, index.html yozadi, "
+                "GitHub Pages'ni yoqadi va tayyor havolani qaytaradi. HTML'ni o'zing yozasan."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "sayt/repo nomi, lotin"},
+                    "html": {"type": "string", "description": "to'liq index.html"},
+                    "description": {"type": "string"},
+                },
+                "required": ["name", "html"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "rw_projects",
             "description": "Railway'dagi barcha loyihalar ro'yxati.",
             "parameters": {"type": "object", "properties": {}},
@@ -1893,6 +1972,10 @@ def run_tool(name, args, chat_id, user_id):
         return gh_repos()
     if name == "gh_create":
         return gh_create(args.get("name", ""), args.get("private", True), args.get("description", ""))
+    if name == "publish_site":
+        return publish_site(
+            args.get("name"), args.get("html"), args.get("description", "")
+        )
     if name == "rw_projects":
         return rw_projects()
     if name == "rw_tree":
@@ -2043,6 +2126,10 @@ Qoidalar:
   "Qotib qoldim" deb qo'ya qo'yma — har doim keyingi aniq qadam bo'lsin.
 - Uzoq suhbat tarixi avtomatik xulosaga jamlanadi; faktlarni faqat xotiradan emas,
   suhbat xulosasidan ham hisobga ol.
+- SAYT YASASH: ega «sayt qil» desa — HTML/CSS/JS'ni o'zing yoz va publish_site bilan chiqar.
+  Bitta index.html, mobilga mos, tez ochiladigan qilib yoz; tashqi CDN faqat zarur bo'lsa.
+  Bepul narsadan foydalan: pul talab qiladigan servis qo'shma. Maxsus domen kerak bo'lsa —
+  cf_dns_set bilan CNAME yoz.
 - FONDA ISHLASH: ish bir necha daqiqa cho'zilsa (deploy kutish, saytni tekshirish,
   kod tuzatish, bir necha qadamli vazifa) — background_task bilan fonda yurit va egaga
   darhol qisqa javob ber («fonda ketdi, tugagach yozaman»). Ega kutib qolmasin.
@@ -2318,6 +2405,7 @@ TOOL_LABELS = {
     "py_check": ("sintaksisni tekshiryapman", "path"),
     "gh_repos": ("GitHub repolarni ko'ryapman", None),
     "gh_create": ("GitHub repo yaratyapman", "name"),
+    "publish_site": ("sayt chiqaryapman", "name"),
     "rw_projects": ("Railway loyihalarini ko'ryapman", None),
     "rw_tree": ("Railway loyiha tuzilmasini ko'ryapman", None),
     "rw_create_project": ("Railway loyiha yaratyapman", "name"),
