@@ -3123,9 +3123,17 @@ def run_api_server():
     def reminders_payload():
         with db() as conn:
             rows = conn.execute(
-                "SELECT id, text, due_at FROM reminders ORDER BY due_at LIMIT 50"
+                "SELECT id, text, due_ts, repeat FROM reminders WHERE sent=0 ORDER BY due_ts LIMIT 50"
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["due_at"] = datetime.fromtimestamp(int(r["due_ts"]), TZ).strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                item["due_at"] = ""
+            out.append(item)
+        return out
 
     def deploy_payload():
         items, err = _deploy_list(5)
@@ -3161,6 +3169,14 @@ def run_api_server():
             return bool(api_key) and key == api_key
 
         def do_GET(self):
+            try:
+                return self._route()
+            except Exception as error:
+                return self._json(
+                    {"error": f"{type(error).__name__}: {str(error)[:200]}"}, 500
+                )
+
+        def _route(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             if u.path == "/health":
@@ -3180,7 +3196,9 @@ def run_api_server():
                     tasks = conn.execute(
                         "SELECT COUNT(*) c FROM tasks WHERE chat_id=?", (OWNER_ID,)
                     ).fetchone()["c"]
-                    rem = conn.execute("SELECT COUNT(*) c FROM reminders").fetchone()["c"]
+                    rem = conn.execute(
+                        "SELECT COUNT(*) c FROM reminders WHERE sent=0"
+                    ).fetchone()["c"]
                 return self._json({"tasks": tasks, "reminders": rem, "jobs": list(JOBS.values())})
             if u.path == "/api/deploy":
                 return self._json(deploy_payload())
