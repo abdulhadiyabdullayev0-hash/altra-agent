@@ -2438,6 +2438,13 @@ Qoidalar:
   yana deploy — ko'pi bilan 2 urinish. Ikkinchisida ham buzilsa deploy_back bilan
   oxirgi ishlagan versiyaga qaytar va egaga aniq ayt: nima buzildi, nima qaytarildi.
   "Qotib qoldim" deb qo'ya qo'yma — har doim keyingi aniq qadam bo'lsin.
+- TEKSHIRMASDAN «TAYYOR» YO'Q: deploy_watch SUCCESS bergach, o'z manzilingni o'zing urib ko'r —
+  http_request("https://worker-production-830c5e63.up.railway.app/health") 200 va "ok": true
+  qaytarishi kerak. API yoki panel qo'shgan/o'zgartirgan bo'lsang, o'sha endpointni ham ur
+  (kalitsiz 401/403 ham normal — muhimi javob kelishi, 502/504 emas). Panel HTML bo'lsa,
+  sahifada kutgan so'z/endpoint bor-yo'qligini tekshir. Javob kutilganidek bo'lmasa —
+  tuzat va yana tekshir; ega «ishlamayapti» deguncha kutma. «Tayyor» so'zi faqat
+  tekshiruvdan keyin aytiladi — push ketgani hali ish tugagan degani emas.
 - Uzoq suhbat tarixi avtomatik xulosaga jamlanadi; faktlarni faqat xotiradan emas,
   suhbat xulosasidan ham hisobga ol.
 - SAYT YASASH: ega «sayt qil» desa — HTML/CSS/JS'ni o'zing yoz va publish_site bilan chiqar.
