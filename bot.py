@@ -2900,7 +2900,13 @@ def doc_text(name, mime, data):
 
 # ---------------------------------------------------------------- handlers
 def is_owner(message):
-    return message.from_user and message.from_user.id == OWNER_ID
+    return bool(
+        message.from_user
+        and message.from_user.id == OWNER_ID
+        and message.chat
+        and message.chat.type == "private"
+        and message.chat.id == OWNER_ID
+    )
 
 
 @bot.message_handler(commands=["start", "help"])
