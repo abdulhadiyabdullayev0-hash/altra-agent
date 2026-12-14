@@ -1,0 +1,497 @@
+"""GitHub asboblari — bot.py'dan ko'chirilgan toza modul.
+
+Token: GH_TOKEN (env: ALTRA_GH_TOKEN). Repo: GH_REPO (env: ALTRA_GH_REPO).
+repo_edit/repo_write ichida compile() sintaksis himoyasi va avtomatik push bor.
+"""
+import base64
+import os
+import re
+
+import requests
+
+GH_TOKEN = os.getenv("ALTRA_GH_TOKEN", "")
+GH_REPO = os.getenv("ALTRA_GH_REPO", "abdulhadiyabdullayev0-hash/altra-agent")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+
+
+def _gh_url(path="", repo=None):
+    return f"https://api.github.com/repos/{repo or GH_REPO}/contents/{(path or '').lstrip('/')}"
+
+
+def _gh_headers():
+    return {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
+
+
+def repo_read(path, start=None, end=None, repo=None):
+    """Faylni satr raqamlari bilan o'qish. start/end — 1 dan boshlanadigan satrlar."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    r = requests.get(_gh_url(path, repo), headers=_gh_headers(), timeout=30)
+    if r.status_code == 404:
+        return f"Fayl topilmadi: {path}. repo_list bilan papkani ko'ring."
+    if r.status_code != 200:
+        return f"GitHub xatosi: {r.status_code}"
+    data = r.json()
+    if isinstance(data, list):
+        return "\n".join(f"{x['type']}: {x['path']}" for x in data) or "Bo'sh papka."
+    if data.get("type") != "file":
+        return "Bu fayl emas."
+    text = base64.b64decode(data["content"]).decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    total = len(lines)
+    try:
+        a = max(1, int(start or 1))
+        b = min(total, int(end or total))
+    except (TypeError, ValueError):
+        a, b = 1, total
+    chunk = "\n".join(f"{i:4d}| {lines[i-1]}" for i in range(a, b + 1))
+    head = f"[{path}: {a}-{b} / jami {total} satr]\n"
+    if len(chunk) > 14000:
+        return head + chunk[:14000] + "\n... (qisqartirildi — start/end bilan bo'lib o'qing)"
+    return head + chunk
+
+
+def repo_list(path="", repo=None):
+    """Repo daraxtini ko'rish — papkalar va fayllar, hajmi bilan."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    r = requests.get(
+        f"https://api.github.com/repos/{repo or GH_REPO}/git/trees/HEAD?recursive=1",
+        headers=_gh_headers(),
+        timeout=30,
+    )
+    if r.status_code != 200:
+        return f"GitHub xatosi: {r.status_code}"
+    prefix = path.strip("/")
+    items = [x for x in r.json().get("tree", []) if x["type"] == "blob"]
+    if prefix:
+        items = [x for x in items if x["path"].startswith(prefix + "/")]
+    if not items:
+        return f"Bo'sh: {path or 'repo'}"
+    rows = [f"{x['path']}  ({x.get('size', 0)} B)" for x in items[:200]]
+    tail = f"\n... yana {len(items)-200} ta" if len(items) > 200 else ""
+    return "Repo fayllari:\n" + "\n".join(rows) + tail
+
+
+def repo_search(query, repo=None):
+    """Repo fayllari ichidan matn qidirish (satr raqamlari bilan)."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    q = (query or "").strip().lower()
+    if not q:
+        return "So'rov bo'sh."
+    r = requests.get(
+        f"https://api.github.com/repos/{repo or GH_REPO}/git/trees/HEAD?recursive=1",
+        headers=_gh_headers(),
+        timeout=30,
+    )
+    if r.status_code != 200:
+        return f"GitHub xatosi: {r.status_code}"
+    blobs = [
+        x for x in r.json().get("tree", [])
+        if x["type"] == "blob" and x.get("size", 0) < 300000
+    ]
+    out, hits = [], 0
+    for f in blobs[:40]:
+        fr = requests.get(
+            f"https://raw.githubusercontent.com/{repo or GH_REPO}/HEAD/{f['path']}",
+            timeout=30,
+        )
+        if fr.status_code != 200:
+            continue
+        for i, line in enumerate(fr.text.splitlines(), 1):
+            if q in line.lower():
+                out.append(f"{f['path']}:{i}: {line.strip()[:200]}")
+                hits += 1
+                break  # fayl bo'yicha birinchi moslik yetarli
+        if hits >= 15:
+            break
+    return "\n".join(out) if out else f"Topilmadi: {query}"
+
+
+def repo_write(path, content, message="update", replace_all=False, repo=None):
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    get = requests.get(_gh_url(path, repo), headers=_gh_headers(), timeout=30)
+    sha = get.json().get("sha") if get.status_code == 200 else None
+    if sha and not replace_all:
+        try:
+            old = base64.b64decode(get.json().get("content", "")).decode("utf-8", "replace")
+        except Exception:
+            old = ""
+        if old and len(content) < len(old) * 0.6:
+            return (
+                f"TO'XTATILDI: yangi fayl eskisidan ancha kichik ({len(content)} vs {len(old)} belgi) — "
+                "butun faylni o'qimasdan yozayotgandek. Avval repo_read bilan to'liq faylni o'qing, "
+                "keyin to'liq yangi versiyani yozing. Haqiqatan qisqartirish kerak bo'lsa — replace_all=true."
+            )
+    if str(path).endswith(".py"):
+        try:
+            compile(content, str(path), "exec")
+        except SyntaxError as error:
+            return (
+                f"TO'XTATILDI: sintaksis xatosi {error.lineno}-qatorda — {error.msg}. "
+                "Fayl o'zgartirilmadi. Xatoni tuzatib qayta yozing."
+            )
+    payload = {"message": message, "content": base64.b64encode(content.encode()).decode()}
+    if sha:
+        payload["sha"] = sha
+    r = requests.put(_gh_url(path, repo), headers=_gh_headers(), json=payload, timeout=60)
+    if r.status_code in (200, 201):
+        return f"Yozildi: {path}"
+    return f"Yozilmadi: {r.status_code} {r.text[:150]}"
+
+
+def repo_edit(path, old, new, repo=None):
+    """Fayldagi aniq matn bo'lagini almashtirish (to'liq faylni yozmasdan)."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    path = path or ""
+    if ".." in path or path.startswith("/"):
+        return "Yo'l noto'g'ri."
+    if not old:
+        return "old matni bo'sh."
+    get = requests.get(_gh_url(path, repo), headers=_gh_headers(), timeout=30)
+    if get.status_code != 200:
+        return f"Fayl topilmadi: {path} ({get.status_code})"
+    data = get.json()
+    try:
+        text = base64.b64decode(data["content"]).decode("utf-8", "replace")
+    except Exception as error:
+        return f"Faylni o'qish xatosi: {type(error).__name__}"
+    n = text.count(old)
+    if n == 0:
+        return "Bu matn faylda topilmadi — old qismini aynan ko'chirib yozing."
+    if n > 1:
+        return f"Bu matn faylda {n} marta uchraydi — atrofiga qo'shimcha satr qo'shib, faqat bittasiga xos qiling."
+    updated = text.replace(old, new, 1)
+    if str(path).endswith(".py"):
+        try:
+            compile(updated, str(path), "exec")
+        except SyntaxError as error:
+            return (
+                f"TO'XTATILDI: natijada sintaksis xatosi {error.lineno}-qatorda — {error.msg}. "
+                "Fayl o'zgartirilmadi. Parchani tuzatib qayta yuboring."
+            )
+    payload = {
+        "message": f"altra: edit {path}",
+        "content": base64.b64encode(updated.encode()).decode(),
+        "sha": data["sha"],
+    }
+    r = requests.put(_gh_url(path, repo), headers=_gh_headers(), json=payload, timeout=60)
+    if r.status_code in (200, 201):
+        sha = r.json().get("commit", {}).get("sha", "")
+        return f"O'zgartirildi: {path} (1 joy). Commit: {sha[:7]}. Push deploy qiladi."
+    return f"Yozilmadi: {r.status_code} {r.text[:150]}"
+
+
+def py_check(path, repo=None):
+    """Repo'dagi Python faylni sintaksisga tekshirish (bajarilmaydi)."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    r = requests.get(_gh_url(path or "", repo), headers=_gh_headers(), timeout=30)
+    if r.status_code != 200:
+        return f"Fayl topilmadi: {path} ({r.status_code})"
+    try:
+        text = base64.b64decode(r.json()["content"]).decode("utf-8", "replace")
+    except Exception as error:
+        return f"O'qish xatosi: {type(error).__name__}"
+    try:
+        compile(text, path or "file", "exec")
+        return f"Sintaksis toza: {path} ({len(text.splitlines())} satr)."
+    except SyntaxError as error:
+        return f"Sintaksis xatosi: qator {error.lineno}: {error.msg} | {str(error.text or '').strip()[:120]}"
+
+
+def gh_repos():
+    """Ega hisobidagi barcha repo'lar ro'yxati."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    r = requests.get(
+        "https://api.github.com/user/repos",
+        headers=_gh_headers(),
+        params={"per_page": 100, "sort": "updated", "affiliation": "owner,collaborator,organization_member"},
+        timeout=30,
+    )
+    if r.status_code != 200:
+        return f"GitHub xatosi: {r.status_code} {r.text[:150]}"
+    items = r.json()
+    if not items:
+        return "Repo yo'q."
+    return "\n".join(
+        f"{x['full_name']} ({'private' if x['private'] else 'public'}, {x.get('updated_at','')[:10]})"
+        for x in items
+    )
+
+
+def gh_create(name, private=True, description=""):
+    """Yangi GitHub repo yaratish."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    r = requests.post(
+        "https://api.github.com/user/repos",
+        headers=_gh_headers(),
+        json={"name": name, "private": bool(private), "description": description, "auto_init": True},
+        timeout=30,
+    )
+    if r.status_code == 201:
+        return f"Yaratildi: {r.json()['full_name']}"
+    return f"Yaratilmadi: {r.status_code} {r.text[:200]}"
+
+
+def publish_site(name, html, description=""):
+    """Statik sayt: GitHub repo yaratadi, index.html yozadi va Pages'ni yoqadi."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    name = re.sub(r"[^a-z0-9-]+", "-", (name or "").lower()).strip("-")[:50]
+    if not name:
+        return "Sayt nomi kerak (lotin harflar bilan)."
+    html = (html or "").strip()
+    if not html:
+        return "HTML bo'sh."
+    r = requests.post(
+        "https://api.github.com/user/repos",
+        headers=_gh_headers(),
+        json={
+            "name": name,
+            "private": False,
+            "description": description or "",
+            "auto_init": True,
+        },
+        timeout=30,
+    )
+    if r.status_code == 201:
+        target = r.json()["full_name"]
+        branch = r.json().get("default_branch") or "main"
+    elif r.status_code == 422:
+        me = requests.get(
+            "https://api.github.com/user", headers=_gh_headers(), timeout=30
+        ).json()
+        target = f"{me.get('login')}/{name}"
+        info = requests.get(
+            f"https://api.github.com/repos/{target}", headers=_gh_headers(), timeout=30
+        )
+        if info.status_code != 200:
+            return f"Repo topilmadi: {target}"
+        branch = info.json().get("default_branch") or "main"
+    else:
+        return f"Repo yaratilmadi: {r.status_code} {r.text[:200]}"
+
+    w = repo_write("index.html", html, "sayt: index", repo=target)
+    if w.startswith("TO'XTATILDI") or w.startswith("Yozilmadi"):
+        return w
+
+    p = requests.post(
+        f"https://api.github.com/repos/{target}/pages",
+        headers=_gh_headers(),
+        json={"source": {"branch": branch, "path": "/"}},
+        timeout=30,
+    )
+    if p.status_code not in (201, 204, 409):
+        return (
+            f"Fayl yozildi, lekin Pages yoqilmadi: {p.status_code} {p.text[:150]}. "
+            "GitHub'da Settings → Pages → main branch ni qo'lda tanlash kerak."
+        )
+    owner = target.split("/")[0]
+    return (
+        f"Sayt tayyor: https://{owner}.github.io/{name}/ — Pages birinchi marta "
+        "1-2 daqiqada ko'tariladi. Maxsus domen kerak bo'lsa cf_dns_set bilan CNAME ber."
+    )
+
+
+def set_menu_button(url, text="Ochish"):
+    """O'z botining menyu tugmasini mini-ilova havolasiga bog'laydi."""
+    if not BOT_TOKEN:
+        return "Bot tokeni yo'q."
+    url = (url or "").strip()
+    if not url.startswith("https://"):
+        return "Mini ilova HTTPS havola bo'lishi kerak."
+    r = requests.post(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/setChatMenuButton",
+        json={
+            "menu_button": {
+                "type": "web_app",
+                "text": (text or "Ochish")[:30],
+                "web_app": {"url": url},
+            }
+        },
+        timeout=20,
+    )
+    try:
+        data = r.json()
+    except Exception:
+        data = {}
+    if data.get("ok"):
+        return f"Menyu tugmasi qo'yildi: «{(text or 'Ochish')[:30]}» → {url}"
+    return f"Qo'yilmadi: {data.get('description') or r.status_code}"
+
+
+GITHUB_TOOLS = {
+    "repo_list": repo_list,
+    "repo_search": repo_search,
+    "repo_read": repo_read,
+    "repo_write": repo_write,
+    "repo_edit": repo_edit,
+    "py_check": py_check,
+    "gh_repos": gh_repos,
+    "gh_create": gh_create,
+    "publish_site": publish_site,
+    "set_menu_button": set_menu_button,
+}
+
+GITHUB_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_read",
+            "description": "O'z GitHub repo'dan faylni satr raqamlari bilan o'qish yoki papka ro'yxatini ko'rish. Katta fayl uchun start/end bilan bo'lib o'qing.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start": {"type": "integer", "description": "boshlanish satri (1 dan)"},
+                    "end": {"type": "integer", "description": "oxirgi satr"},
+                    "repo": {"type": "string", "description": "owner/name; bo'sh — o'z repo"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_list",
+            "description": "Repo'dagi barcha fayllarni ro'yxat bilan ko'rish. Kod izlashda birinchi qadam.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "papka, bo'sh — butun repo"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_search",
+            "description": "Repo ichidan matn/kod bo'yicha qidirish (funksiya nomi, xato matni, kalit so'z).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "repo": {"type": "string", "description": "owner/name; bo'sh — o'z repo"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_write",
+            "description": "O'z repo'ga fayl yozish yoki yangilash (faqat altra-agent). Push avtomatik deploy qiladi.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string", "description": "faylning TO'LIQ yangi mazmuni"},
+                    "message": {"type": "string"},
+                    "replace_all": {"type": "boolean", "description": "ataylab qisqartirayotganda true"},
+                    "repo": {"type": "string", "description": "owner/name; bo'sh — o'z repo"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "repo_edit",
+            "description": "Fayldagi aniq matn bo'lagini almashtirish — katta faylni to'liq qayta yozmasdan o'zgartirish. old matni faylda aynan bir marta uchragan bo'lishi kerak.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old": {"type": "string", "description": "aynan mavjud matn"},
+                    "new": {"type": "string", "description": "yangi matn"},
+                    "repo": {"type": "string"},
+                },
+                "required": ["path", "old", "new"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "py_check",
+            "description": "Repo'dagi Python faylni sintaksisga tekshirish — deploydan oldin xatoni topish uchun (kod bajarilmaydi).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "repo": {"type": "string"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gh_repos",
+            "description": "Ega GitHub hisobidagi barcha repo'lar ro'yxati (boshqa loyihalarni topish uchun).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gh_create",
+            "description": "Yangi GitHub repo yaratish.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "private": {"type": "boolean"},
+                    "description": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "publish_site",
+            "description": (
+                "Statik saytni noldan chiqarish: repo yaratadi, index.html yozadi, "
+                "GitHub Pages'ni yoqadi va tayyor havolani qaytaradi. HTML'ni o'zing yozasan."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "sayt/repo nomi, lotin"},
+                    "html": {"type": "string", "description": "to'liq index.html"},
+                    "description": {"type": "string"},
+                },
+                "required": ["name", "html"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_menu_button",
+            "description": (
+                "O'z botining menyu tugmasini mini-ilova havolasiga bog'lash "
+                "(Telegram WebApp)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "https havola"},
+                    "text": {"type": "string", "description": "tugma yozuvi"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+]
