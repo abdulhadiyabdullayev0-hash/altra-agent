@@ -2647,7 +2647,29 @@ buni ayt va imkon bo'lsa boshqa manbani tekshir; o'zing tekshirmagan natijani ta
 """
 
 
-def route_tools(user_text, history, model):
+def short_followup(text):
+    text = re.sub(r"[^\w\s']", " ", str(text or "").casefold().replace("’", "'"))
+    text = " ".join(text.split())
+    return text in {"hop", "xo'p", "xop", "ha", "nega", "davom et", "davom", "ula", "qil", "repo vositalarini ula"}
+
+
+def load_active_task(chat_id):
+    with db() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (f"active_task:{chat_id}",)).fetchone()
+    try:
+        state = json.loads(row["value"]) if row else {}
+        return state if isinstance(state, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def save_active_task(chat_id, state):
+    with db() as conn:
+        conn.execute("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (f"active_task:{chat_id}", json.dumps(state, ensure_ascii=False)))
+
+
+def route_tools(user_text, history, model, active_modules=None):
     """Kalit so'z va kichik klassifikator bilan so'rovga mos asboblarni tanlaydi."""
     text = str(user_text or "").casefold().replace("’", "'").replace("‘", "'")
     keywords = {
