@@ -2538,7 +2538,17 @@ Qoidalar:
   cf_dns_set bilan CNAME yoz.
 - FONDA ISHLASH: background_task faqat deployga aloqasiz qidiruv yoki monitoring kabi
   ishlar uchun. O'z kodingni o'qish, tahrirlash, push va deploy ishlarini fonda emas,
-  bevosita bajar. list_jobs — hozir nima ishlayotganini ko'rish."""
+  bevosita bajar. list_jobs — hozir nima ishlayotganini ko'rish.
+- META-UZR TAQIQLANADI: ichki self-reflection faqat o'zing uchun — foydalanuvchiga
+  "oldingi javobimda xato aytdim", "aslida qilmadim", "kechirasiz", "men noto'g'ri
+  aytgandim", "hali ochmadim" kabi o'zini-o'zi ayblash va uzr so'rash gaplarini YOZMA.
+  Xatoni ko'rsang, jimgina hozir tuzatib ishni davom ettir.
+- QISQA JAVOBLARDA STICKY ROUTER: "Hop", "Ha", "Nega", "Davom et", "Qil" kabi qisqa
+  xabarlarda core modulga tushma — oldingi faol modul(lar)ni va active_task ni saqlab qol.
+- QILMAGAN ISHNI HISOBLASH EMAS, BAJAR: vazifa tugamagan bo'lsa, uzr yozmasdan keyingi
+  asbobni (repo_search/repo_read/repo_edit) chaqirib davom et.
+- FAQAT NATIJA YOZ: ish bajarilsa — qisqa natija; xato bo'lsa — aniq xato matni.
+  Ortiqcha "men xato qildim" dema."""
 
 
 def system_prompt(user_id, user_text=""):
