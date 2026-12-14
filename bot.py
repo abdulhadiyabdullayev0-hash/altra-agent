@@ -21,6 +21,24 @@ import telebot
 import telebot.types as types
 from openai import OpenAI
 
+# ---------------------------------------------------------------- modules (Stage 2A)
+try:
+    from modules.persona import (
+        PERSONA as MOD_PERSONA,
+        PINNED_CONTEXT,
+        RULES as MOD_RULES,
+        build_system_prompt as mod_build_system_prompt,
+    )
+    from modules.router_core import (
+        route_tools as mod_route_tools,
+        dev_request as mod_dev_request,
+        DEV_WORDS as MOD_DEV_WORDS,
+    )
+    from modules.tools_railway import RAILWAY_TOOLS, RAILWAY_SCHEMAS
+    from modules.tools_github import GITHUB_TOOLS, GITHUB_SCHEMAS
+except Exception as _mod_err:
+    print("modules import xatosi:", _mod_err, flush=True)
+
 # ---------------------------------------------------------------- config
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
