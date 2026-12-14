@@ -2769,6 +2769,9 @@ def route_tools(user_text, history, model, active_modules=None):
             print("router xatosi:", type(error).__name__, flush=True)
     if not selected:
         selected = ["core"]
+    # github+railway birga tanlansa, ikkalasi ham saqlanadi (kesilmaydi).
+    if "github" in selected and "railway" in selected:
+        selected = ["github", "railway"]
     names = set().union(*(TOOL_MODULES[name] for name in selected[:2]))
     # Tanlangan modullarning asboblari ustuvor; GitHub asosiy amallari kesilmaydi.
     priority = []
