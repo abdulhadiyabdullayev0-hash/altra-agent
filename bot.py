@@ -2655,6 +2655,10 @@ def system_prompt(user_id, user_text=""):
             prompt = PERSONA
     else:
         prompt = PERSONA
+    prompt = prompt.replace("auditor emas, ", "").replace(
+        "background_task faqat deployga aloqasiz qidiruv yoki monitoring kabi\n  ishlar uchun. ",
+        "",
+    )
     prompt += f"\n\nHozir: {now} (Asia/Tashkent).\n\nXotira indeksi:\n" + index_text()
     try:
         skills = skills_list()
