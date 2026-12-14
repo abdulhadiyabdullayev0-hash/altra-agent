@@ -37,7 +37,12 @@ OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 # Qo'llar: faqat o'z repo va o'z Railway loyihasi (boshqasiga ruxsat yo'q)
 GH_TOKEN = os.getenv("ALTRA_GH_TOKEN", "")
 GH_REPO = os.getenv("ALTRA_GH_REPO", "abdulhadiyabdullayev0-hash/altra-agent")
-RW_TOKEN = os.getenv("ALTRA_RW_TOKEN", "")
+RW_TOKEN = (
+    os.getenv("ALTRA_RW_TOKEN")
+    or os.getenv("RAILWAY_TOKEN")
+    or os.getenv("RAILWAY_API_TOKEN")
+    or ""
+)
 CF_TOKEN = os.getenv("ALTRA_CF_TOKEN", "")
 BRAVE_KEY = os.getenv("ALTRA_BRAVE_KEY", "") or os.getenv("BRAVE_API_KEY", "")
 CF_API = "https://api.cloudflare.com/client/v4"
