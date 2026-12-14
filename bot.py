@@ -2988,9 +2988,33 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         elif not followup and any(m in modules for m in ("github", "railway")):
             state = {"task": str(user_text)[:3000], "modules": modules[:2]}
             save_active_task(chat_id, state)
+        force_dev_tools = user_id == OWNER_ID and any(
+            word in str(user_text).casefold()
+            for word in ("fastfix", "railway", "rw_", "deploy", "github+railway")
+        )
+        if force_dev_tools:
+            http_schema = next(
+                (tool for tool in TOOLS if tool.get("function", {}).get("name") == "http_request"),
+                None,
+            )
+            selected_tools = list(GITHUB_SCHEMAS) + list(RAILWAY_SCHEMAS)
+            if http_schema:
+                selected_tools.append(http_schema)
+            else:
+                # Legacy schema lives in TOOLS; absence should be visible in the API log.
+                print("FASTFIX: http_request schema topilmadi", flush=True)
+            modules = ["github", "railway", "http"]
+            module_label = "github+railway+http"
         if not selected_tools:
             raise ValueError("Router asbob tanlamadi")
         module_label = "+".join(modules) or "core"
+        if force_dev_tools:
+            module_label = "github+railway+http"
+        tool_names_sent = [
+            tool.get("function", {}).get("name") or tool.get("name", "?")
+            for tool in selected_tools
+        ]
+        print("TOOLS_SENT_TO_API:", tool_names_sent, flush=True)
         if "open_knowledge" in modules:
             messages[0]["content"] += "\n\n" + OPEN_KNOWLEDGE_PROMPT
     except Exception as error:
