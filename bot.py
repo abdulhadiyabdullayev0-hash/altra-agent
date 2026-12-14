@@ -1118,7 +1118,8 @@ def repo_edit(path, old, new, repo=None):
     }
     r = requests.put(_gh_url(path, repo), headers=_gh_headers(), json=payload, timeout=60)
     if r.status_code in (200, 201):
-        return f"O'zgartirildi: {path} (1 joy). Push deploy qiladi."
+        sha = r.json().get("commit", {}).get("sha", "")
+        return f"O'zgartirildi: {path} (1 joy). Commit: {sha[:7]}. Push deploy qiladi."
     return f"Yozilmadi: {r.status_code} {r.text[:150]}"
 
 
