@@ -1375,6 +1375,50 @@ def rw_create_project(name):
     return f"Yaratilmadi: {_rw_err(j)}"
 
 
+def rw_create_service(project_id, name, repo=None, branch=None, environment_id=None):
+    """Railway loyihasida servis yaratadi va ixtiyoriy GitHub repo'ni ulaydi."""
+    if not RW_TOKEN:
+        return "Railway ulanmagan."
+    name = (name or "").strip()
+    if not name:
+        return "Servis nomi kerak."
+    pid = (project_id or "").strip() or RW_PROJECT
+    # Loyiha nomi berilgan bo'lsa — id'ga aylantiramiz.
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", pid):
+        j = _rw("query{projects{edges{node{id name}}}}}")
+        edges = (j.get("data") or {}).get("projects", {}).get("edges") or []
+        found = next((e["node"]["id"] for e in edges if e["node"]["name"] == pid), None)
+        if not found:
+            return f"Loyiha topilmadi: {pid}. rw_projects bilan ro'yxatni ko'ring."
+        pid = found
+    source = {"repo": repo} if repo else None
+    if source and branch:
+        source["branch"] = branch
+    variables = {"input": {"projectId": pid, "name": name}}
+    if source:
+        variables["input"]["source"] = source
+    j = _rw(
+        "mutation($input: ServiceCreateInput!){serviceCreate(input:$input){id name}}",
+        variables,
+    )
+    svc = (j.get("data") or {}).get("serviceCreate")
+    if not svc:
+        return f"Servis yaratilmadi: {_rw_err(j)}"
+    out = f"Servis yaratildi: {svc['name']} ({svc['id']})"
+    if repo:
+        out += f"\nRepo ulandi: {repo}"
+    # Environment id'ni topib qaytaramiz (env qo'yish uchun kerak).
+    eid = environment_id
+    if not eid:
+        jt = _rw("query($id:String!){project(id:$id){environments{edges{node{id name}}}}}", {"id": pid})
+        envs = ((jt.get("data") or {}).get("project") or {}).get("environments", {}).get("edges") or []
+        if envs:
+            eid = next((e["node"]["id"] for e in envs if e["node"]["name"] == "production"), envs[0]["node"]["id"])
+    if eid:
+        out += f"\nenvironment_id: {eid}\nservice_id: {svc['id']}"
+    return out
+
+
 def rw_set_vars(project_id, environment_id, service_id, variables):
     """Service env o'zgaruvchilarini yozish. variables — dict."""
     if not RW_TOKEN:
