@@ -2658,6 +2658,12 @@ def system_prompt(user_id, user_text=""):
     prompt = prompt.replace("auditor emas, ", "").replace(
         "background_task faqat deployga aloqasiz qidiruv yoki monitoring kabi\n  ishlar uchun. ",
         "",
+    ).replace(
+        "Boshqa hollarda kod push qilib deploy boshlangach deploy_watch bilan tugashini kut.",
+        "Boshqa hollarda kod push qilib deploy boshlangach deploy_status bilan holatni tekshir.",
+    ).replace(
+        "Deploy'ni faqat ega so'raganda yoki o'z tuzatishingni tekshirish uchun ishlat, va natijani ayt.",
+        "Deploy natijasini tekshirib, aniq ayt.",
     )
     prompt += f"\n\nHozir: {now} (Asia/Tashkent).\n\nXotira indeksi:\n" + index_text()
     try:
