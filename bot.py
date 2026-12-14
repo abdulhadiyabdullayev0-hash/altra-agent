@@ -2322,6 +2322,17 @@ def _s(value):
 
 
 def run_tool(name, args, chat_id, user_id):
+    # Modular tool maps are authoritative fallbacks for tools not present in legacy dispatch.
+    if name in RAILWAY_TOOLS:
+        try:
+            return RAILWAY_TOOLS[name](**args)
+        except TypeError:
+            return RAILWAY_TOOLS[name](args)
+    if name in GITHUB_TOOLS:
+        try:
+            return GITHUB_TOOLS[name](**args)
+        except TypeError:
+            return GITHUB_TOOLS[name](args)
     if name == "web_search":
         try:
             limit = int(args.get("max_results") or 5)
