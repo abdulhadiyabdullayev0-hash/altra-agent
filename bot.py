@@ -3084,21 +3084,81 @@ def on_voice(message):
 
 
 # ---------------------------------------------------------------- HTTP API
+def _tg_user(init_data):
+    """Telegram Mini App initData'ni tekshiradi, user id qaytaradi (yoki None)."""
+    import hashlib
+    import hmac
+    from urllib.parse import parse_qsl
+    try:
+        pairs = dict(parse_qsl(init_data or "", keep_blank_values=True))
+        received = pairs.pop("hash", "")
+        if not received:
+            return None
+        check = "\n".join(f"{k}={pairs[k]}" for k in sorted(pairs))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calc, received):
+            return None
+        user = json.loads(pairs.get("user", "{}"))
+        return user.get("id")
+    except Exception:
+        return None
+
+
 def run_api_server():
-    """Kichik HTTP API: /health ochiq, qolgani ALTRA_API_KEY bilan."""
+    """Mini App panel uchun API. /health ochiq; qolgani egaga (initData yoki kalit)."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import urlparse, parse_qs
     port = int(os.getenv("PORT", "8080"))
     api_key = os.getenv("ALTRA_API_KEY", "")
 
+    def tasks_payload():
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id, text, created_at FROM tasks WHERE chat_id=? ORDER BY id DESC LIMIT 50",
+                (OWNER_ID,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def reminders_payload():
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id, text, due_at FROM reminders ORDER BY due_at LIMIT 50"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def deploy_payload():
+        items, err = _deploy_list(5)
+        if err:
+            return {"error": err}
+        return {"deploys": items[:5]}
+
     class Handler(BaseHTTPRequestHandler):
+        def _cors(self):
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "X-Telegram-Init-Data, Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+
         def _json(self, obj, code=200):
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self._cors()
             self.end_headers()
             self.wfile.write(body)
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._cors()
+            self.end_headers()
+
+        def _allowed(self, query):
+            uid = _tg_user(self.headers.get("X-Telegram-Init-Data", ""))
+            if uid == OWNER_ID:
+                return True
+            key = self.headers.get("X-Api-Key", "") or (query.get("key", [""])[0])
+            return bool(api_key) and key == api_key
 
         def do_GET(self):
             u = urlparse(self.path)
@@ -3109,8 +3169,12 @@ def run_api_server():
                     "model": get_model(OWNER_ID),
                     "ts": datetime.now(TZ).isoformat(timespec="seconds"),
                 })
-            if api_key and q.get("key", [""])[0] != api_key:
+            if not self._allowed(q):
                 return self._json({"error": "forbidden"}, 403)
+            if u.path == "/api/tasks":
+                return self._json({"tasks": tasks_payload()})
+            if u.path == "/api/reminders":
+                return self._json({"reminders": reminders_payload()})
             if u.path == "/api/status":
                 with db() as conn:
                     tasks = conn.execute(
@@ -3118,6 +3182,8 @@ def run_api_server():
                     ).fetchone()["c"]
                     rem = conn.execute("SELECT COUNT(*) c FROM reminders").fetchone()["c"]
                 return self._json({"tasks": tasks, "reminders": rem, "jobs": list(JOBS.values())})
+            if u.path == "/api/deploy":
+                return self._json(deploy_payload())
             return self._json({"error": "not found"}, 404)
 
         def log_message(self, *args):
