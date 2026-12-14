@@ -2618,9 +2618,9 @@ def route_tools(user_text, history, model):
         "dns_cloudflare": ("dns", "cloudflare", "domen", "domain", "ssl", "cname", "nameserver"),
         "skills": ("qo'llanma", "skill"),
     }
-    code_words = ("repo_read", "repo_edit", "repo_write", "bot.py", "github", "push", "router", "persona", "kod", "repo", "agent")
-    health_words = ("health", "http", "url", "endpoint", "tekshir", "holat")
-    deploy_words = ("deploy", "railway", "ishga tush", "rollback", "health")
+    code_words = ("repo_list", "repo_search", "repo_read", "repo_edit", "repo_write", "py_check", "bot.py", "github", "push", "router", "persona", "kod", "repo", "agent", "dastur", "funksiya", "xato", "error", "bug", "tuzat", "tekshir", "check")
+    health_words = ("health", "http", "url", "endpoint", "holat")
+    deploy_words = ("deploy", "railway", "ishga tush", "rollback", "health", "log")
     if any(word in text for word in code_words):
         selected = ["github"]
         if any(word in text for word in deploy_words):
