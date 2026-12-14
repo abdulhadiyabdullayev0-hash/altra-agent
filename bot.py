@@ -3050,6 +3050,51 @@ def on_voice(message):
     safe_reply(message, answer)
 
 
+# ---------------------------------------------------------------- HTTP API
+def run_api_server():
+    """Kichik HTTP API: /health ochiq, qolgani ALTRA_API_KEY bilan."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlparse, parse_qs
+    port = int(os.getenv("PORT", "8080"))
+    api_key = os.getenv("ALTRA_API_KEY", "")
+
+    class Handler(BaseHTTPRequestHandler):
+        def _json(self, obj, code=200):
+            body = json.dumps(obj, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            if u.path == "/health":
+                return self._json({
+                    "ok": True,
+                    "model": get_model(OWNER_ID),
+                    "ts": datetime.now(TZ).isoformat(timespec="seconds"),
+                })
+            if api_key and q.get("key", [""])[0] != api_key:
+                return self._json({"error": "forbidden"}, 403)
+            if u.path == "/api/status":
+                with db() as conn:
+                    tasks = conn.execute(
+                        "SELECT COUNT(*) c FROM tasks WHERE chat_id=?", (OWNER_ID,)
+                    ).fetchone()["c"]
+                    rem = conn.execute("SELECT COUNT(*) c FROM reminders").fetchone()["c"]
+                return self._json({"tasks": tasks, "reminders": rem, "jobs": list(JOBS.values())})
+            return self._json({"error": "not found"}, 404)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    print(f"API server: http://0.0.0.0:{port}", flush=True)
+    server.serve_forever()
+
+
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
     init_db()
@@ -3058,7 +3103,9 @@ if __name__ == "__main__":
     seed_facts()
     migrate_facts()
     start_bg("reminder_loop", reminder_loop)
-    start_bg("api_server", run_api_server)
+    _api = globals().get("run_api_server")
+    if callable(_api):
+        start_bg("api_server", _api)
     print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}")
     while True:
         try:
