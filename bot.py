@@ -2401,6 +2401,14 @@ def run_tool(name, args, chat_id, user_id):
         return rw_tree(args.get("project_id"))
     if name == "rw_create_project":
         return rw_create_project(args.get("name", ""))
+    if name == "rw_create_service":
+        return rw_create_service(
+            args.get("project_id", ""),
+            args.get("name", ""),
+            args.get("repo"),
+            args.get("branch"),
+            args.get("environment_id"),
+        )
     if name == "rw_set_vars":
         return rw_set_vars(
             args.get("project_id", ""),
