@@ -2815,62 +2815,60 @@ TOOL_LABELS = {
 
 
 def tool_label(name, args):
-    """Asbob nomini odam o'qiydigan qadamga aylantiradi."""
-    args = args or {}
-    label, key = TOOL_LABELS.get(name, (None, None))
-    if not label:
-        return f"ishlayapman: {name}"
-    value = str(args.get(key) or "").strip() if key else ""
-    if value:
-        value = " ".join(value.split())[:60]
-        return f"{label}: {value}"
-    return label
+    """Argument va noma'lum vosita nomlarini statusga chiqarmaydi."""
+    return TOOL_LABELS.get(name, ("vositani ishlatyapman", None))[0]
 
 
 def make_status(chat_id):
-    """Jonli status xabari: qadam + taymer, ish tugagach o'chadi."""
-    state = {"label": "o'ylayapman", "start": time.time(), "closed": False}
+    """Bitta status: yakuniy tahrir ticker bilan sinxronlashtiriladi."""
+    if chat_id != OWNER_ID:
+        return (lambda _t: None), (lambda *_a: None)
+    state = {"label": "xabarni qabul qildim", "start": time.monotonic(), "closed": False, "last": 0.0}
+    lock = threading.Lock()
+    stopped = threading.Event()
     try:
-        msg = bot.send_message(chat_id, "🚩 Faoliyatlar\n● o'ylayapman\n⏱ 0s")
-    except Exception:
-        return (lambda _t: None), (lambda: None)
-    state["msg_id"] = msg.message_id
-
-    def render():
-        secs = int(time.time() - state["start"])
-        return f"🚩 Faoliyatlar\n● {state['label']}\n⏱ {secs}s"
-
-    last_edit = [0.0]
+        msg = bot.send_message(chat_id, "🚩 Faoliyatlar\n● xabarni qabul qildim\n⏱ 0s", parse_mode="")
+    except Exception as error:
+        print("status yuborilmadi:", type(error).__name__, flush=True)
+        return (lambda _t: None), (lambda *_a: None)
 
     def paint(force=False):
-        if state["closed"]:
-            return
-        now = time.time()
-        if not force and now - last_edit[0] < 3:
-            return
-        last_edit[0] = now
-        try:
-            bot.edit_message_text(render(), chat_id, state["msg_id"])
-        except Exception:
-            pass
+        with lock:
+            now = time.monotonic()
+            if state["closed"] or (not force and now - state["last"] < 3):
+                return
+            state["last"] = now
+            text = f"🚩 Faoliyatlar\n● {state['label']}\n⏱ {int(now - state['start'])}s"
+            try:
+                bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
+            except Exception as error:
+                print("status tahrirlanmadi:", type(error).__name__, flush=True)
 
     def update(label):
-        state["label"] = label
+        with lock:
+            if state["closed"]:
+                return
+            state["label"] = label
         paint(force=True)
 
     def ticker():
-        while not state["closed"]:
-            time.sleep(3)
+        while not stopped.wait(3):
             paint()
 
     threading.Thread(target=ticker, daemon=True).start()
 
-    def close():
-        state["closed"] = True
-        try:
-            bot.delete_message(chat_id, state["msg_id"])
-        except Exception:
-            pass
+    def close(success=False):
+        with lock:
+            if state["closed"]:
+                return
+            state["closed"] = True
+            stopped.set()
+            label = "Javob tayyor" if success else "Javob berishda xato"
+            text = f"🚩 Faoliyatlar\n● {label}\n⏱ {int(time.monotonic() - state['start'])}s"
+            try:
+                bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
+            except Exception as error:
+                print("status yakunlanmadi:", type(error).__name__, flush=True)
 
     return update, close
 
