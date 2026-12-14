@@ -2775,6 +2775,7 @@ DEV_WORDS = (
     "speakly", "loyiha", "boshla", "davom", "davom et", "hop", "ha", "nega", "qil",
     "yarat", "tuzat", "qo'sh", "qosh", "github", "railway", "repo", "deploy",
     "env", "token", "kalit", "bot.py", "kod", "push", "router", "persona",
+    "service", "servis", "deploy_status", "rw_",
     "funksiya", "dastur", "xato", "error", "bug", "tekshir", "check", "log",
     "rollback", "health", "endpoint", "api", "sayt", "sahifa", "html", "py_check",
 )
