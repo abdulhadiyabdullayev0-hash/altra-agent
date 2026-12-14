@@ -2922,6 +2922,30 @@ def cmd_start(message):
     )
 
 
+@bot.message_handler(commands=["sendfile"])
+def cmd_sendfile(message):
+    if not is_owner(message) or message.chat.type != "private":
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2:
+        bot.reply_to(message, "Foydalanish: /sendfile fayl_nomi.py yoki /sendfile fayl_nomi.txt")
+        return
+    name = parts[1].strip().strip("`\"'")
+    if Path(name).name != name or Path(name).suffix.lower() not in {".py", ".txt"}:
+        bot.reply_to(message, "Faqat joriy papkadagi .py yoki .txt fayl yuborish mumkin.")
+        return
+    path = Path(name)
+    try:
+        if not path.is_file() or path.is_symlink():
+            bot.reply_to(message, "Fayl topilmadi yoki yuborishga ruxsat yo'q.")
+            return
+        with path.open("rb") as file_obj:
+            bot.send_document(message.chat.id, file_obj, visible_file_name=path.name)
+    except Exception as error:
+        print("sendfile xatosi:", type(error).__name__, flush=True)
+        bot.reply_to(message, "Faylni yuborib bo'lmadi.")
+
+
 @bot.message_handler(commands=["facts", "memory"])
 def cmd_facts(message):
     if not is_owner(message):
