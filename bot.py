@@ -4160,6 +4160,7 @@ def cmd_start(message):
         "xotira (faktlarni eslab qolaman), oddiy va takrorlanuvchi eslatmalar "
         "(«har kuni 9:00»), vazifalar ro'yxati, havolalarni ochish.\n\n"
         "/facts — xotira, /reminders — eslatmalar, /todo — vazifalar, "
+        "/backup — state.json zaxira nusxasi, "
         "/model auto|flash|pro|luna|terra — model tanlash.\n\n"
         "Oddiy yozing: «ertaga 9:00 da migratsiya qilishni eslat», "
         "«OpenAI narxlarini qara», «men Railvayda ALTRON ni yuritaman — eslab qol».",
@@ -4188,6 +4189,25 @@ def cmd_sendfile(message):
     except Exception as error:
         print("sendfile xatosi:", type(error).__name__, flush=True)
         bot.reply_to(message, "Faylni yuborib bo'lmadi.")
+
+
+@bot.message_handler(commands=["backup"])
+def cmd_backup(message):
+    if not is_owner(message):
+        return
+    try:
+        if not STATE_FILE.is_file():
+            bot.reply_to(message, "state.json topilmadi.")
+            return
+        with STATE_FILE.open("rb") as file_obj:
+            bot.send_document(
+                message.chat.id,
+                file_obj,
+                visible_file_name="state.json",
+            )
+    except Exception as error:
+        print("backup xatosi:", type(error).__name__, flush=True)
+        bot.reply_to(message, "state.json ni yuborib bo'lmadi.")
 
 
 @bot.message_handler(commands=["facts", "memory"])
