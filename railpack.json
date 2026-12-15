@@ -3,8 +3,7 @@
   "steps": {
     "build": {
       "commands": [
-        "...",
-        "PLAYWRIGHT_BROWSERS_PATH=/app/.browsers /opt/venv/bin/python -m playwright install --only-shell chromium"
+        "PLAYWRIGHT_BROWSERS_PATH=/app/.browsers python -m playwright install --only-shell chromium"
       ]
     }
   },
