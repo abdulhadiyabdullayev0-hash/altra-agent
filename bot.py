@@ -4756,7 +4756,12 @@ def transcribe_voice_bytes(data):
         try:
             r = requests.post(
                 base + "/audio/transcriptions",
-                headers={"Authorization": f"Bearer {groq_key}"},
+                headers={
+                    "Authorization": f"Bearer {groq_key}",
+                    # Groq Cloudflare standart requests UA'ni 403 (1010) bilan rad etadi
+                    "User-Agent": "Mozilla/5.0 (compatible; ALTRA/1.0)",
+                    "Accept": "application/json",
+                },
                 files={"file": ("voice.ogg", data, "audio/ogg")},
                 data={"model": model, "response_format": "json"},
                 timeout=120,
