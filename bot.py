@@ -4745,15 +4745,52 @@ def on_document(message):
             close(True)
 
 
+def transcribe_voice_bytes(data):
+    """Ovoz baytlarini matnga aylantiradi: avval Groq Whisper, keyin OpenAI."""
+    groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if groq_key:
+        base = (os.getenv("ALTRA_GROQ_API_BASE") or "https://api.groq.com/openai/v1").rstrip("/")
+        model = (os.getenv("ALTRA_GROQ_STT_MODEL") or "whisper-large-v3-turbo").strip()
+        try:
+            r = requests.post(
+                base + "/audio/transcriptions",
+                headers={"Authorization": f"Bearer {groq_key}"},
+                files={"file": ("voice.ogg", data, "audio/ogg")},
+                data={"model": model, "response_format": "json"},
+                timeout=120,
+            )
+        except Exception as error:
+            raise RuntimeError(f"Groq tarmoq xatosi: {type(error).__name__}")
+        if r.status_code != 200:
+            detail = ""
+            try:
+                err_body = r.json().get("error") or {}
+                detail = str(err_body.get("message") if isinstance(err_body, dict) else err_body)[:180]
+            except Exception:
+                detail = (r.text or "")[:180]
+            raise RuntimeError(f"Groq STT HTTP {r.status_code}: {detail}")
+        try:
+            body = r.json()
+        except Exception:
+            raise RuntimeError("Groq STT javobi noto'g'ri")
+        return str(body.get("text") or "").strip()
+    if oai_client:
+        buf = io.BytesIO(data)
+        buf.name = "voice.ogg"
+        tr = oai_client.audio.transcriptions.create(model=TRANSCRIBE_MODEL, file=buf)
+        return (tr.text or "").strip()
+    return ""
+
+
 @bot.message_handler(content_types=["voice", "audio"])
 def on_voice(message):
     if not is_owner(message):
         return
-    if not oai_client:
+    if not ((os.getenv("GROQ_API_KEY") or "").strip() or oai_client):
         bot.reply_to(
             message,
-            "Ovozli xabarni hozir tushunmayman. Ovoz OpenAI kaliti qo'shilgach ishlaydi — "
-            "hozir matn yoki rasm yuboring.",
+            "Ovozli xabarni matnga o'girish uchun Groq API kaliti kerak. "
+            "Groq kalitini shu chatga yuborsang — saqlab, darhol ishlataman.",
         )
         return
     bot.send_chat_action(message.chat.id, "typing")
@@ -4763,11 +4800,8 @@ def on_voice(message):
     try:
         audio = message.voice or message.audio
         data = download(audio.file_id)
-        buf = io.BytesIO(data)
-        buf.name = "voice.ogg"
         update("ovozni matnga o'giryapman")
-        tr = oai_client.audio.transcriptions.create(model=TRANSCRIBE_MODEL, file=buf)
-        text = (tr.text or "").strip()
+        text = transcribe_voice_bytes(data)
         if not text:
             bot.reply_to(message, "Ovozdan matn chiqmadi — qayta yuboring.")
             close()
