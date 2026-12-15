@@ -1,17 +1,26 @@
-# ALTRA — shaxsiy agent
+# ALTRA — mustaqil shaxsiy agent
 
-Telegram bot: OpenAI tool-calling + SQLite xotira + eslatmalar. Faqat egasiga javob beradi.
+Faqat `OWNER_ID` egasi uchun ishlaydigan bitta servisli Telegram agent.
+Ko'p foydalanuvchi, obuna yoki balans yo'q.
 
-## Env
-- `BOT_TOKEN` — @BotFather dan
-- `OPENAI_API_KEY`
-- `OWNER_ID` — Telegram ID (8807181411)
-- `MODEL` — default `gpt-4o-mini`
+## Doimiy workspace (`/data`)
 
-## Run
-```
-pip install -r requirements.txt
-python bot.py
-```
+Railway Volume `/data` ga ulanadi (`RAILWAY_VOLUME_MOUNT_PATH`). Kod `DATA_DIR`
+(muhit: `DATA_DIR`, aks holda `/data`, aks holda joriy papka) dan foydalanadi:
 
-Railway: repo ulash, env larni kiritish, worker sifatida ishga tushadi.
+- `/data/state.json` — `active_task`, `last_good_sha`, xotira (`memory`), instance holati.
+- `/data/.secrets/.env` — maxfiy kalitlar (chmod 600); git'ga tushmaydi.
+- `/data/agent.db` — SQLite (`DB_PATH`).
+- `/data/memory/` — fayl xotirasi (`MEM_DIR`).
+
+## Qoidalar
+
+- Bitta `BOT_TOKEN` = bitta servis. Startupda dublikat token tekshiriladi, volume lock
+  olinadi; 409 Conflict bo'lsa polling to'xtatilib, sabab egaga xabar qilinadi.
+- Har bir tool sxemasi API'ga yuborishdan oldin validatordan o'tadi
+  (`type == "function"`, `function.name`, `parameters.type == "object"`).
+- Status UI: qadam, modul, taymer va aniq xato.
+
+## Ishga tushirish
+
+`Procfile`: `web: python bot.py` (`/health` endpoint `PORT` da).

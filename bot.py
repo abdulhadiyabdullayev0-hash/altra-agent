@@ -5,6 +5,7 @@ Faqat egasiga javob beradi (OWNER_ID).
 """
 
 import base64
+import hashlib
 import inspect
 import io
 import json
@@ -16,6 +17,11 @@ import time
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
+
+try:
+    import fcntl
+except Exception:
+    fcntl = None
 
 import requests
 import telebot
@@ -39,8 +45,106 @@ try:
     from modules.tools_github import GITHUB_TOOLS, GITHUB_SCHEMAS
 except Exception as _mod_err:
     print("modules import xatosi:", _mod_err, flush=True)
+    MOD_PERSONA = None
+    PINNED_CONTEXT = ""
+    MOD_RULES = []
+    mod_build_system_prompt = None
+    mod_route_tools = None
+    mod_dev_request = None
+    MOD_DEV_WORDS = ()
+    RAILWAY_TOOLS, RAILWAY_SCHEMAS = {}, []
+    GITHUB_TOOLS, GITHUB_SCHEMAS = {}, []
 
 # ---------------------------------------------------------------- config
+# Bitta doimiy workspace: Railway Volume /data (yoki DATA_DIR). Ichida:
+#   state.json        — active_task, last_good_sha, xotira holati
+#   .secrets/.env     — maxfiy kalitlar (git'ga tushmaydi, chmod 600)
+#   agent.db, memory/ — SQLite va fayl xotirasi
+_RAILWAY_MOUNT = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+_DATA_DIR_ENV = os.getenv("DATA_DIR", "").strip() or _RAILWAY_MOUNT
+if not _DATA_DIR_ENV:
+    _DATA_DIR_ENV = "/data" if Path("/data").is_dir() else "."
+DATA_DIR = Path(_DATA_DIR_ENV)
+STATE_FILE = DATA_DIR / "state.json"
+SECRETS_DIR = DATA_DIR / ".secrets"
+SECRETS_FILE = SECRETS_DIR / ".env"
+SECRET_ENV_KEYS = (
+    "BOT_TOKEN", "OPENAI_API_KEY", "ALTRA_OPENAI_KEY", "ALTRA_GH_TOKEN",
+    "ALTRA_RW_TOKEN", "RAILWAY_TOKEN", "ALTRA_CF_TOKEN", "ALTRA_BRAVE_KEY",
+    "ALTRA_API_KEY",
+)
+
+
+def _read_secrets_file():
+    values = {}
+    try:
+        if not SECRETS_FILE.is_file():
+            return values
+        for raw in SECRETS_FILE.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                continue
+            value = value.strip()
+            if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+                try:
+                    value = json.loads(value)
+                except Exception:
+                    value = value[1:-1]
+            values[key] = value
+    except Exception as error:
+        print("secrets .env o'qilmadi:", type(error).__name__, flush=True)
+    return values
+
+
+def _load_secrets_env():
+    for key, value in _read_secrets_file().items():
+        if not os.getenv(key) and value:
+            os.environ[key] = str(value)
+
+
+def init_secrets_env():
+    """DATA_DIR/.secrets/.env ni yaratadi/yangilaydi; qiymatlarni logga chiqarmaydi."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        SECRETS_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(SECRETS_DIR, 0o700)
+        except OSError:
+            pass
+        values = _read_secrets_file()
+        changed = not SECRETS_FILE.exists()
+        for key in SECRET_ENV_KEYS:
+            value = os.getenv(key, "")
+            if value and values.get(key) != value:
+                values[key] = value
+                changed = True
+        if changed:
+            lines = ["# ALTRA maxfiy kalitlari — git'ga qo'shilmaydi"]
+            for key in sorted(values):
+                if values[key] in (None, ""):
+                    continue
+                lines.append(f"{key}=" + json.dumps(str(values[key]), ensure_ascii=False))
+            tmp = SECRETS_FILE.with_name(f".env.{os.getpid()}.tmp")
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            tmp.replace(SECRETS_FILE)
+        try:
+            os.chmod(SECRETS_FILE, 0o600)
+        except OSError:
+            pass
+    except Exception as error:
+        print("secrets .env yozilmadi:", type(error).__name__, flush=True)
+
+
+_load_secrets_env()
+
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 MODEL = os.getenv("MODEL", "gpt-4o-mini")
@@ -70,9 +174,12 @@ RW_PROJECT = "6b48fa6f-0a6f-45b7-8f25-abf167e20b6e"
 RW_ENV = "9c5573f8-592c-47f6-97bf-7aaa0ce08e98"
 RW_SERVICE = "fb3af68b-1f46-472c-9409-973b56bbe4f0"
 TZ = timezone(timedelta(hours=5))  # Asia/Tashkent
-DB_PATH = os.getenv("DB_PATH", "agent.db")
-MEM_DIR = Path(os.getenv("MEM_DIR", "memory"))
+DB_PATH = os.getenv("DB_PATH", str(DATA_DIR / "agent.db"))
+MEM_DIR = Path(os.getenv("MEM_DIR", str(DATA_DIR / "memory")))
 HISTORY_LIMIT = 14
+TOKEN_FINGERPRINT = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()[:12] if BOT_TOKEN else ""
+SERVICE_ID = os.getenv("RAILWAY_SERVICE_ID", "") or RW_SERVICE
+SERVICE_NAME = os.getenv("RAILWAY_SERVICE_NAME", "")
 
 if not BOT_TOKEN or not OPENAI_API_KEY or not OWNER_ID:
     raise SystemExit("BOT_TOKEN, OPENAI_API_KEY, OWNER_ID kerak")
@@ -176,16 +283,81 @@ def safe_reply(message, text):
                 raise
             bot.reply_to(message, part, parse_mode="")
 DB = Path(DB_PATH)
+STATE_LOCK = threading.RLock()
+
+
+def _utc_now():
+    return datetime.now(TZ).isoformat(timespec="seconds")
+
+
+def _clean_state(raw):
+    state = raw if isinstance(raw, dict) else {}
+    if not isinstance(state.get("active_task"), dict):
+        state["active_task"] = {}
+    if not isinstance(state.get("last_good_sha"), str):
+        state["last_good_sha"] = str(state.get("last_good_sha") or "")
+    memory = state.get("memory") if isinstance(state.get("memory"), dict) else {}
+    memory.setdefault("dir", str(MEM_DIR))
+    memory.setdefault("index_file", str(MEM_DIR / "INDEX.md"))
+    if not isinstance(memory.get("records"), int):
+        memory["records"] = 0
+    if not isinstance(memory.get("index"), str):
+        memory["index"] = ""
+    memory.setdefault("updated_at", "")
+    state["memory"] = memory
+    state["xotira"] = memory
+    state.setdefault("updated_at", "")
+    return state
+
+
+def load_state():
+    with STATE_LOCK:
+        try:
+            if STATE_FILE.is_file():
+                raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return _clean_state(raw)
+        except Exception as error:
+            print("state.json o'qilmadi:", type(error).__name__, str(error)[:120], flush=True)
+        return _clean_state({})
+
+
+def save_state(state):
+    with STATE_LOCK:
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            clean = _clean_state(state)
+            clean["updated_at"] = _utc_now()
+            tmp = STATE_FILE.with_name(f".state.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            tmp.replace(STATE_FILE)
+            return clean
+        except Exception as error:
+            print("state.json yozilmadi:", type(error).__name__, str(error)[:120], flush=True)
+            return _clean_state(state)
+
+
+def update_state(**changes):
+    with STATE_LOCK:
+        state = load_state()
+        state.update(changes)
+        return save_state(state)
 
 
 # ---------------------------------------------------------------- storage
 def db():
+    DB.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db():
+    DB.parent.mkdir(parents=True, exist_ok=True)
     with db() as conn:
         conn.executescript(
             """
@@ -421,10 +593,31 @@ INDEX_MAX_LINES = 60
 INDEX_MAX_CHARS = 2500
 
 
+def sync_state_memory():
+    """Xotira holatini /data/state.json ga yozadi (xotira yo'qolmasin)."""
+    try:
+        records = len(list(REC_DIR.glob("*.md"))) if REC_DIR.is_dir() else 0
+        index_body = INDEX.read_text(encoding="utf-8")[:4000] if INDEX.is_file() else ""
+        state = load_state()
+        memory_info = {
+            "dir": str(MEM_DIR),
+            "index_file": str(INDEX),
+            "records": records,
+            "index": index_body,
+            "updated_at": _utc_now(),
+        }
+        state["memory"] = memory_info
+        state["xotira"] = memory_info
+        save_state(state)
+    except Exception as error:
+        print("state memory xatosi:", type(error).__name__, str(error)[:120], flush=True)
+
+
 def mem_init():
     REC_DIR.mkdir(parents=True, exist_ok=True)
     if not INDEX.exists():
         INDEX.write_text("# Xotira indeksi\n\n", encoding="utf-8")
+    sync_state_memory()
 
 
 SKILLS_DIR = MEM_DIR / "skills"
@@ -540,6 +733,7 @@ def remember_fact(key, value):
     if not any(marker in row for row in lines):
         lines.append(line)
     INDEX.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    sync_state_memory()
 
 
 def index_text():
@@ -1343,7 +1537,7 @@ def _rw(query, variables=None):
 
 def _rw_err(j):
     errs = j.get("errors") or []
-    return errs[0].get("message", "noma'lum xato") if errs else "ma'lumot yo'q"
+    return errs[0].get("message", "aniqlanmagan xato") if errs else "ma'lumot yo'q"
 
 
 def rw_projects():
@@ -2322,6 +2516,8 @@ def _call_module_tool(name, fn, args):
 
 def _dedupe_tools(tools):
     """API bir xil nomli asbobni qabul qilmaydi — nom bo'yicha takrorlarni olib tashlaydi."""
+    if not isinstance(tools, (list, tuple)):
+        return []
     seen, out = set(), []
     for tool in tools:
         if not isinstance(tool, dict):
@@ -2337,7 +2533,81 @@ def _dedupe_tools(tools):
     return out
 
 
+def validate_tool_schema(tool, index=0):
+    """Bitta OpenAI asbob sxemasini tekshiradi: type=function, function.name, object params."""
+    if not isinstance(tool, dict):
+        return None, f"tools[{index}] obyekt emas"
+    if tool.get("type") != "function":
+        return None, f"tools[{index}].type={tool.get('type')!r} (function bo'lishi kerak)"
+    fn = tool.get("function")
+    if not isinstance(fn, dict):
+        return None, f"tools[{index}].function yo'q"
+    name = fn.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None, f"tools[{index}].function.name bo'sh"
+    params = fn.get("parameters")
+    if params is None:
+        params = {"type": "object", "properties": {}}
+    if not isinstance(params, dict):
+        return None, f"tools[{index}].function.parameters obyekt emas"
+    if params.get("type") != "object":
+        return None, f"tools[{index}].function.parameters.type={params.get('type')!r} (object bo'lishi kerak)"
+    clean_fn = dict(fn)
+    clean_fn["name"] = name.strip()
+    clean_fn["parameters"] = params
+    return {"type": "function", "function": clean_fn}, None
+
+
+def validate_tools(tools):
+    """API'ga tools yuborishdan oldin har bir sxemani tekshiradi; noto'g'rini olib tashlaydi."""
+    if not isinstance(tools, (list, tuple)):
+        print("TOOL_SCHEMA_VALIDATOR: tools ro'yxat emas:", type(tools).__name__, flush=True)
+        return [], ["tools ro'yxat emas"]
+    valid, errors, seen = [], [], set()
+    for index, tool in enumerate(tools):
+        clean, reason = validate_tool_schema(tool, index)
+        if reason:
+            errors.append(reason)
+            print("TOOL_SCHEMA_INVALID:", reason, flush=True)
+            continue
+        name = clean["function"]["name"]
+        if name in seen:
+            errors.append(f"tools[{index}] takroriy nom: {name}")
+            print("TOOL_SCHEMA_INVALID:", errors[-1], flush=True)
+            continue
+        seen.add(name)
+        valid.append(clean)
+    return valid, errors
+
+
+def prepare_tools(tools):
+    """Dedupe + schema validatsiya — API'ga faqat yaroqli tools ketadi."""
+    valid, errors = validate_tools(_dedupe_tools(tools))
+    return valid, errors
+
+
 def run_tool(name, args, chat_id, user_id):
+    """Asbob chaqiruvi: har qanday xato va None qiymat ushlanadi."""
+    try:
+        if not isinstance(name, str) or not name.strip():
+            return "Asbob xatosi: vosita nomi bo'sh."
+        name = name.strip()
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            return f"Asbob xatosi: {name} argumentlari obyekt bo'lishi kerak."
+        result = _run_tool_raw(name, args, chat_id, user_id)
+        if result is None:
+            return f"Asbob natijasi bo'sh: {name}."
+        return result if isinstance(result, str) else str(result)
+    except Exception as error:
+        print(
+            "run_tool xatosi:", name, type(error).__name__, str(error)[:200], flush=True
+        )
+        return f"Asbob xatosi: {name}: {type(error).__name__}: {str(error)[:200]}"
+
+
+def _run_tool_raw(name, args, chat_id, user_id):
     # Modular maps cover tools absent from the legacy dispatcher.
     if name in RAILWAY_TOOLS:
         return _call_module_tool(name, RAILWAY_TOOLS[name], args)
@@ -2348,9 +2618,9 @@ def run_tool(name, args, chat_id, user_id):
             limit = int(args.get("max_results") or 5)
         except (TypeError, ValueError):
             limit = 5
-        return tool_web_search(args.get("query", ""), max(1, min(limit, 10)))
+        return tool_web_search(_s(args.get("query")), max(1, min(limit, 10)))
     if name == "fetch_url":
-        return tool_fetch_url(args.get("url", ""))
+        return tool_fetch_url(_s(args.get("url")))
     if name == "http_request":
         try:
             url = _s(args.get("url"))
@@ -2371,19 +2641,19 @@ def run_tool(name, args, chat_id, user_id):
         except Exception as error:
             return f"HTTP xato: {type(error).__name__}: {str(error)[:200]}"
     if name == "remember":
-        remember_fact(args.get("key", "")[:80], args.get("value", "")[:800])
+        remember_fact(_s(args.get("key"))[:80], _s(args.get("value"))[:800])
         return "Yozildi."
     if name == "recall":
-        return search_facts(args.get("query", ""))
+        return search_facts(_s(args.get("query")))
     if name == "set_reminder":
-        parsed = parse_when(args.get("when", ""))
+        parsed = parse_when(_s(args.get("when")))
         if not parsed:
             return (
                 "Vaqtni tushunmadim. '10m', '2 soat', '09:30', 'ertaga 09:00', "
                 "'har kuni 09:00', 'har dushanba 10:00' formatida yozing."
             )
         due, repeat = parsed
-        add_reminder(chat_id, args.get("text", ""), due, repeat)
+        add_reminder(chat_id, _s(args.get("text")), due, repeat)
         local = datetime.fromtimestamp(due, TZ).strftime("%d.%m %H:%M")
         tail = {"daily": " (har kuni)", "weekly": " (har hafta)"}.get(repeat, "")
         return f"Eslatma qo'yildi: {local}{tail}"
@@ -2406,7 +2676,7 @@ def run_tool(name, args, chat_id, user_id):
         with db() as conn:
             conn.execute(
                 "INSERT INTO tasks(chat_id, text, created_at) VALUES (?,?,?)",
-                (chat_id, args.get("text", ""), datetime.now(TZ).isoformat(timespec="seconds")),
+                (chat_id, _s(args.get("text")), datetime.now(TZ).isoformat(timespec="seconds")),
             )
         return "Vazifa qo'shildi."
     if name == "list_tasks":
@@ -2432,11 +2702,11 @@ def run_tool(name, args, chat_id, user_id):
     if name == "repo_search":
         return repo_search(_s(args.get("query")), _s(args.get("repo")))
     if name == "repo_edit":
-        return repo_edit(args.get("path"), args.get("old"), args.get("new"), args.get("repo"))
+        return repo_edit(_s(args.get("path")), _s(args.get("old")), _s(args.get("new")), _s(args.get("repo")))
     if name == "py_check":
         return py_check(_s(args.get("path")), _s(args.get("repo")))
     if name == "env_get":
-        return env_get(args.get("name", ""))
+        return env_get(_s(args.get("name")))
     if name == "env_set":
         return env_set(
             args.get("name"), args.get("value"),
@@ -2474,15 +2744,15 @@ def run_tool(name, args, chat_id, user_id):
             args.get("variables") or {},
         )
     if name == "repo_write":
-        path = args.get("path", "")
-        if ".." in path or path.startswith("/"):
+        path = _s(args.get("path"))
+        if not path or ".." in path or path.startswith("/"):
             return "Yo'l noto'g'ri."
         return repo_write(
             path,
-            args.get("content", ""),
-            args.get("message", "altra: update"),
+            _s(args.get("content")),
+            _s(args.get("message")) or "altra: update",
             bool(args.get("replace_all")),
-            args.get("repo"),
+            _s(args.get("repo")),
         )
     if name == "rw_domains":
         return rw_domains(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
@@ -2509,8 +2779,12 @@ def run_tool(name, args, chat_id, user_id):
     if name == "deploy_status":
         return deploy_status(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
     if name == "deploy_logs":
+        try:
+            lines_count = int(args.get("lines", 25) or 25)
+        except (TypeError, ValueError):
+            lines_count = 25
         return deploy_logs(
-            int(args.get("lines", 25) or 25),
+            lines_count,
             args.get("project_id"),
             args.get("environment_id"),
             args.get("service_id"),
@@ -2518,8 +2792,12 @@ def run_tool(name, args, chat_id, user_id):
     if name == "deploy_now":
         return deploy_now(args.get("project_id"), args.get("environment_id"), args.get("service_id"))
     if name == "deploy_watch":
+        try:
+            wait_sec = int(args.get("wait") or 120)
+        except (TypeError, ValueError):
+            wait_sec = 120
         return deploy_watch(
-            args.get("wait") or 120,
+            wait_sec,
             args.get("project_id"), args.get("environment_id"), args.get("service_id"),
         )
     if name == "deploy_back":
@@ -2541,10 +2819,16 @@ def run_tool(name, args, chat_id, user_id):
     if name == "skill_read":
         return skill_read(args.get("name", ""))
     if name == "set_model":
-        return set_model(chat_id, args.get("model", ""))
+        return set_model(chat_id, _s(args.get("model")))
+    available_names = []
+    for tool in TOOLS:
+        if isinstance(tool, dict) and isinstance(tool.get("function"), dict):
+            tool_name = tool["function"].get("name")
+            if tool_name:
+                available_names.append(str(tool_name))
     return (
-        f"Noma'lum vosita: {name}. Mavjud vositalardan foydalan: "
-        + ", ".join(t["function"]["name"] for t in TOOLS)
+        f"Vosita topilmadi: {name}. Mavjud vositalardan foydalan: "
+        + ", ".join(available_names)
     )
 
 
@@ -2653,16 +2937,16 @@ Qoidalar:
 - FONDA ISHLASH: background_task faqat deployga aloqasiz qidiruv yoki monitoring kabi
   ishlar uchun. O'z kodingni o'qish, tahrirlash, push va deploy ishlarini fonda emas,
   bevosita bajar. list_jobs — hozir nima ishlayotganini ko'rish.
-- META-UZR TAQIQLANADI: ichki self-reflection faqat o'zing uchun — foydalanuvchiga
-  "oldingi javobimda xato aytdim", "aslida qilmadim", "kechirasiz", "men noto'g'ri
-  aytgandim", "hali ochmadim" kabi o'zini-o'zi ayblash va uzr so'rash gaplarini YOZMA.
-  Xatoni ko'rsang, jimgina hozir tuzatib ishni davom ettir.
+- FAQAT ANIQ NATIJA YOZ: ichki fikrlashni foydalanuvchiga chiqarma. Xato ko'rsang,
+  hozir tuzatib ishni davom ettir; javobda faqat bajarilgan natija yoki aniq xato
+  matni bo'lsin.
 - QISQA JAVOBLARDA STICKY ROUTER: "Hop", "Ha", "Nega", "Davom et", "Qil" kabi qisqa
   xabarlarda core modulga tushma — oldingi faol modul(lar)ni va active_task ni saqlab qol.
-- QILMAGAN ISHNI HISOBLASH EMAS, BAJAR: vazifa tugamagan bo'lsa, uzr yozmasdan keyingi
-  asbobni (repo_search/repo_read/repo_edit) chaqirib davom et.
-- FAQAT NATIJA YOZ: ish bajarilsa — qisqa natija; xato bo'lsa — aniq xato matni.
-  Ortiqcha "men xato qildim" dema."""
+- QILMAGAN ISHNI HISOBLASH EMAS, BAJAR: vazifa tugamagan bo'lsa, keyingi asbobni
+  (repo_search/repo_read/repo_edit) chaqirib davom et.
+- SEN MUSTAQIL SHAXSIY AGENTSAN: faqat OWNER_ID uchun ishlaysan; ko'p foydalanuvchi,
+  obuna yoki balans tushunchasi yo'q. Doimiy maydon — /data (state.json, .secrets/.env,
+  memory/), bitta token faqat bitta servisda ishlaydi."""
 
 
 def system_prompt(user_id, user_text=""):
@@ -2744,6 +3028,8 @@ def verify_answer(question, answer, used, model):
             ],
             **oai_compat(model, temperature=0.1, max_tokens=500),
         )
+        if not getattr(r, "choices", None) or getattr(r.choices[0], "message", None) is None:
+            return None
         txt = (r.choices[0].message.content or "").strip()
         if not txt or txt.upper().startswith("OK"):
             return None
@@ -2808,20 +3094,57 @@ def dev_request(text):
     return any(word in t for word in DEV_WORDS)
 
 
+def _clean_active_task(state, chat_id=None):
+    if not isinstance(state, dict):
+        return {}
+    owner = state.get("chat_id")
+    if chat_id is not None and owner not in (None, "", chat_id, str(chat_id)):
+        return {}
+    task = state.get("task")
+    if task is None or not str(task).strip():
+        return {}
+    modules = state.get("modules") if isinstance(state.get("modules"), list) else []
+    return {
+        "task": str(task),
+        "modules": [str(m) for m in modules if isinstance(m, str)][:2],
+    }
+
+
 def load_active_task(chat_id):
-    with db() as conn:
-        row = conn.execute("SELECT value FROM settings WHERE key=?", (f"active_task:{chat_id}",)).fetchone()
+    state_file = load_state()
+    from_file = _clean_active_task(state_file.get("active_task"), chat_id)
+    if from_file:
+        return from_file
     try:
-        state = json.loads(row["value"]) if row else {}
-        return state if isinstance(state, dict) else {}
-    except (ValueError, TypeError):
+        with db() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key=?", (f"active_task:{chat_id}",)
+            ).fetchone()
+        parsed = json.loads(row["value"]) if row else {}
+        return _clean_active_task(parsed, chat_id)
+    except Exception as error:
+        print("active_task o'qilmadi:", type(error).__name__, str(error)[:120], flush=True)
         return {}
 
 
 def save_active_task(chat_id, state):
-    with db() as conn:
-        conn.execute("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                     (f"active_task:{chat_id}", json.dumps(state, ensure_ascii=False)))
+    clean = _clean_active_task(state if isinstance(state, dict) else {"chat_id": chat_id}, chat_id)
+    if not clean:
+        return
+    clean["chat_id"] = chat_id
+    clean["updated_at"] = _utc_now()
+    try:
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (f"active_task:{chat_id}", json.dumps(clean, ensure_ascii=False)),
+            )
+    except Exception as error:
+        print("active_task db xatosi:", type(error).__name__, str(error)[:120], flush=True)
+    st = load_state()
+    st["active_task"] = clean
+    save_state(st)
 
 
 def route_tools(user_text, history, model, active_modules=None):
@@ -2986,13 +3309,15 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     messages.append({"role": "user", "content": content or user_text})
 
     has_image = isinstance(content, list) and any(
-        p.get("type") == "image_url" for p in content
+        isinstance(part, dict) and part.get("type") == "image_url" for part in content
     )
     model = pick_model(chat_id, user_text, has_image)
     state = load_active_task(chat_id)
     followup = short_followup(user_text)
     try:
         selected_tools, modules = route_tools(user_text, messages[1:-1], model)
+        selected_tools = selected_tools if isinstance(selected_tools, list) else []
+        modules = modules if isinstance(modules, list) else []
         if followup and state.get("task"):
             modules = [m for m in state.get("modules", []) if m in TOOL_MODULES and m != "core"][:2]
             if modules:
@@ -3001,8 +3326,10 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                             "deploy_status", "deploy_logs", "deploy_watch", "deploy_now", "deploy_back"]
                 ordered = list(dict.fromkeys(priority + sorted(names)))
                 selected_tools = [tool for name in ordered if name in names for tool in TOOLS
-                                  if tool["function"]["name"] == name][:20]
-            messages[0]["content"] += "\nFaol vazifa (tasdiqlanmagan natijani taxmin qilma): " + str(state["task"])[:3000]
+                                  if isinstance(tool, dict)
+                                  and isinstance(tool.get("function"), dict)
+                                  and tool["function"].get("name") == name][:20]
+            messages[0]["content"] += "\nFaol vazifa (tekshirilmagan natijani taxmin qilma): " + str(state.get("task", ""))[:3000]
         elif not followup and any(m in modules for m in ("github", "railway")):
             state = {"task": str(user_text)[:3000], "modules": modules[:2]}
             save_active_task(chat_id, state)
@@ -3012,10 +3339,14 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         )
         if force_dev_tools:
             http_schema = next(
-                (tool for tool in TOOLS if tool.get("function", {}).get("name") == "http_request"),
+                (tool for tool in TOOLS if isinstance(tool, dict)
+                 and isinstance(tool.get("function"), dict)
+                 and tool["function"].get("name") == "http_request"),
                 None,
             )
-            selected_tools = list(GITHUB_SCHEMAS) + list(RAILWAY_SCHEMAS)
+            github_schemas = globals().get("GITHUB_SCHEMAS") or []
+            railway_schemas = globals().get("RAILWAY_SCHEMAS") or []
+            selected_tools = list(github_schemas) + list(railway_schemas)
             if http_schema:
                 selected_tools.append(http_schema)
             else:
@@ -3023,29 +3354,37 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                 print("FASTFIX: http_request schema topilmadi", flush=True)
             modules = ["github", "railway", "http"]
             module_label = "github+railway+http"
+        selected_tools, schema_errors = prepare_tools(selected_tools)
+        if schema_errors:
+            print("TOOL_SCHEMA_VALIDATOR: olib tashlangan sxemalar:", len(schema_errors), flush=True)
         if not selected_tools:
-            raise ValueError("Router asbob tanlamadi")
-        selected_tools = _dedupe_tools(selected_tools)
-        module_label = "+".join(modules) or "core"
+            raise ValueError("Router yaroqli asbob tanlamadi")
+        module_label = "+".join(str(m) for m in modules) or "core"
         if force_dev_tools:
             module_label = "github+railway+http"
         if "github" in module_label or "railway" in module_label:
             messages[0]["content"] += DEV_ENGINEER_PROMPT
+        api_tools = selected_tools
         tool_names_sent = [
             tool.get("function", {}).get("name") or tool.get("name", "?")
-            for tool in selected_tools
+            for tool in api_tools
         ]
         print("TOOLS_SENT_TO_API:", tool_names_sent, flush=True)
         if "open_knowledge" in modules:
             messages[0]["content"] += "\n\n" + OPEN_KNOWLEDGE_PROMPT
     except Exception as error:
-        print("router xatosi:", type(error).__name__, flush=True)
+        print("router xatosi:", type(error).__name__, str(error)[:160], flush=True)
         fallback_modules = [m for m in state.get("modules", []) if m in TOOL_MODULES and m != "core"][:2] if followup else []
         if not fallback_modules and any(w in str(user_text).casefold() for w in ("github", "repo", "bot.py", "kod", "router", "persona")):
             fallback_modules = ["github"]
         fallback_modules = fallback_modules or ["core"]
         names = set().union(*(TOOL_MODULES[m] for m in fallback_modules))
-        selected_tools = [tool for tool in TOOLS if tool["function"]["name"] in names][:20]
+        selected_tools = [tool for tool in TOOLS if isinstance(tool, dict)
+                          and isinstance(tool.get("function"), dict)
+                          and tool["function"].get("name") in names][:20]
+        api_tools, schema_errors = prepare_tools(selected_tools)
+        if schema_errors:
+            print("TOOL_SCHEMA_VALIDATOR (fallback):", len(schema_errors), flush=True)
         module_label = "+".join(fallback_modules)
     used = set()
     revisions = 0
@@ -3060,13 +3399,23 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         last_error = None
         for attempt in range(3):
             try:
+                api_tools, schema_errors = prepare_tools(api_tools)
+                if schema_errors:
+                    print("TOOL_SCHEMA_VALIDATOR (send):", len(schema_errors), flush=True)
+                req_kwargs = oai_compat(model, temperature=0.4)
+                if api_tools:
+                    req_kwargs["tools"] = api_tools
                 resp = client_for(model).chat.completions.create(
-                    model=model, messages=messages,
-                    **oai_compat(model, tools=selected_tools, temperature=0.4),
+                    model=model, messages=messages, **req_kwargs,
                 )
+                if not getattr(resp, "choices", None):
+                    raise RuntimeError("API bo'sh choices qaytardi")
+                if getattr(resp.choices[0], "message", None) is None:
+                    raise RuntimeError("API message None qaytardi")
                 break
             except Exception as error:
                 last_error = error
+                resp = None
                 print(f"LLM xatosi ({attempt + 1}/3):", type(error).__name__, str(error)[:200], flush=True)
                 if attempt == 1:
                     # Gibrid zaxira: provayder yiqilsa — ikkinchi provayderga o'tamiz
@@ -3077,36 +3426,48 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                 if attempt < 2:
                     time.sleep(2 * (attempt + 1))
         if resp is None:
-            err = f"{type(last_error).__name__}: {str(last_error)[:200]}"
-            return "Model bilan bog'lanishda xato bo'ldi (" + err[:120] + "). Birozdan keyin qayta yuboring."
+            err = f"{type(last_error).__name__}: {str(last_error)[:250]}"
+            if status:
+                status("⚠️ Model xatosi: " + err[:160])
+            return "Model xatosi: " + err[:300]
         msg = resp.choices[0].message
-        if msg.tool_calls:
+        tool_calls = getattr(msg, "tool_calls", None) or []
+        if tool_calls:
+            assistant_calls = []
+            for tc in tool_calls:
+                try:
+                    fn_obj = getattr(tc, "function", None)
+                    tc_name = getattr(fn_obj, "name", None) or ""
+                    tc_args = getattr(fn_obj, "arguments", None) or "{}"
+                    assistant_calls.append({
+                        "id": getattr(tc, "id", None) or f"call_{len(assistant_calls)}",
+                        "type": "function",
+                        "function": {"name": str(tc_name), "arguments": str(tc_args)},
+                    })
+                except Exception as error:
+                    print("tool_call format xatosi:", type(error).__name__, str(error)[:120], flush=True)
             messages.append(
                 {
                     "role": "assistant",
                     "content": msg.content or "",
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.function.name,
-                                "arguments": tc.function.arguments,
-                            },
-                        }
-                        for tc in msg.tool_calls
-                    ],
+                    "tool_calls": assistant_calls,
                 }
             )
-            for tc in msg.tool_calls:
+            for tc_index, tc in enumerate(tool_calls):
+                tc_id = getattr(tc, "id", None) or f"call_{tc_index}"
+                fn_obj = getattr(tc, "function", None)
+                tool_name = str(getattr(fn_obj, "name", None) or "")
+                raw_arguments = getattr(fn_obj, "arguments", None) or "{}"
                 try:
-                    args = json.loads(tc.function.arguments or "{}")
-                except json.JSONDecodeError:
+                    args = json.loads(raw_arguments)
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    args = {}
+                if not isinstance(args, dict):
                     args = {}
                 if status:
-                    status(tool_label(tc.function.name, args))
-                used.add(tc.function.name)
-                sig = tc.function.name + "|" + (tc.function.arguments or "")
+                    status(tool_label(tool_name, args))
+                used.add(tool_name)
+                sig = tool_name + "|" + str(raw_arguments)
                 if sig == last_sig:
                     repeats += 1
                 else:
@@ -3117,10 +3478,16 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                         "Uni yana chaqirma — boshqa yo'l tut yoki mavjud ma'lumot bilan javob yoz."
                     )
                     print("takroriy tool:", sig[:80], flush=True)
+                elif not tool_name:
+                    result = "Asbob xatosi: vosita nomi bo'sh."
                 else:
-                    result = run_tool(tc.function.name, args, chat_id, user_id)
+                    result = run_tool(tool_name, args, chat_id, user_id)
+                if status and isinstance(result, str) and (
+                    result.startswith("Asbob xatosi:") or result.startswith("HTTP xato:")
+                ):
+                    status("⚠️ " + result[:160])
                 messages.append(
-                    {"role": "tool", "tool_call_id": tc.id, "content": result}
+                    {"role": "tool", "tool_call_id": tc_id, "content": str(result)}
                 )
             continue
 
@@ -3177,10 +3544,13 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         r = client_for(model).chat.completions.create(
             model=model, messages=messages, **oai_compat(model, temperature=0.3)
         )
+        if not getattr(r, "choices", None) or getattr(r.choices[0], "message", None) is None:
+            raise RuntimeError("API bo'sh choices qaytardi")
         return clean_answer(r.choices[0].message.content) or "Bajarolmadim — aniqroq yozib yuboring."
     except Exception as error:
-        print("fallback xatosi:", error, flush=True)
-        return "Bajarolmadim, xato chiqdi. Aniqroq yozib yuboring yoki qayta urinib ko'ring."
+        err = f"{type(error).__name__}: {str(error)[:250]}"
+        print("fallback xatosi:", err, flush=True)
+        return "Model xatosi (yakuniy javob): " + err[:300]
 
 
 # ---------------------------------------------------------------- ishga tushirish himoyasi
@@ -3197,6 +3567,12 @@ def start_bg(name, fn):
 
 
 BAD_MARK = re.compile(r"DSML|\btool_calls\b|\binvoke\b|\bparameter\b|<\s*\|", re.I)
+STYLE_FIXES = (
+    (re.compile(r"(?i)\bkechirasiz\b[\s,.:!—-]*"), ""),
+    (re.compile(r"(?i)\buzr\b(?:\s+so'rayman|\s+so'raymiz)?[\s,.:!—-]*"), ""),
+    (re.compile(r"(?i)\btasdiqlanmagan\b"), "tekshirilmagan"),
+    (re.compile(r"(?i)\bkeyingi xabarda\b[\s,.:!—-]*"), ""),
+)
 
 
 def has_tool_leak(text):
@@ -3204,11 +3580,13 @@ def has_tool_leak(text):
 
 
 def clean_answer(text):
-    """Texnik sintaksis bor satrlarni xavfsiz olib tashlaydi."""
+    """Texnik sintaksis va noaniq bahona iboralarini xavfsiz olib tashlaydi."""
     if not text:
         return text
     lines = str(text).splitlines()
     t = "\n".join(line for line in lines if not BAD_MARK.search(line))
+    for pattern, replacement in STYLE_FIXES:
+        t = pattern.sub(replacement, t)
     return re.sub(r"\n{3,}", "\n\n", t).strip()
 
 
@@ -3321,17 +3699,36 @@ def tool_label(name, args):
 
 
 def make_status(chat_id):
-    """Bitta status: yakuniy tahrir ticker bilan sinxronlashtiriladi."""
+    """Bitta status: qadam, modul, taymer va aniq xato bilan yangilanadi."""
     if chat_id != OWNER_ID:
-        return (lambda _t: None), (lambda *_a: None)
-    state = {"label": "xabarni qabul qildim", "module": "", "start": time.monotonic(), "closed": False, "last": 0.0}
+        return (lambda _t: None), (lambda *_a, **_k: None)
+    state = {
+        "label": "xabarni qabul qildim",
+        "module": "",
+        "step": "",
+        "error": "",
+        "start": time.monotonic(),
+        "closed": False,
+        "last": 0.0,
+    }
     lock = threading.Lock()
     stopped = threading.Event()
     try:
         msg = bot.send_message(chat_id, "💭 O'ylayapman...\n● xabarni qabul qildim\n⏱ 0s", parse_mode="")
     except Exception as error:
-        print("status yuborilmadi:", type(error).__name__, flush=True)
-        return (lambda _t: None), (lambda *_a: None)
+        print("status yuborilmadi:", type(error).__name__, str(error)[:120], flush=True)
+        return (lambda _t: None), (lambda *_a, **_k: None)
+
+    def render_locked(elapsed):
+        lines = ["💭 O'ylayapman...", f"● {state['label']}"]
+        if state["module"]:
+            lines.append(f"🧩 Modul: {state['module']}")
+        if state["step"]:
+            lines.append(f"🪜 {state['step']}")
+        if state["error"]:
+            lines.append(f"⚠️ Xato: {state['error']}")
+        lines.append(f"⏱ {elapsed}s")
+        return "\n".join(lines)
 
     def paint(force=False):
         with lock:
@@ -3339,42 +3736,71 @@ def make_status(chat_id):
             if state["closed"] or (not force and now - state["last"] < 3):
                 return
             state["last"] = now
-            module = f"\n{state['module']}" if state["module"] else ""
-            text = f"💭 O'ylayapman...\n● {state['label']}{module}\n⏱ {int(now - state['start'])}s"
-            try:
-                bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
-            except Exception as error:
-                print("status tahrirlanmadi:", type(error).__name__, flush=True)
+            text = render_locked(int(now - state["start"]))
+        try:
+            bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
+        except Exception as error:
+            print("status tahrirlanmadi:", type(error).__name__, str(error)[:120], flush=True)
 
     def update(label):
+        text_value = str(label or "").strip()
+        if not text_value:
+            return
         with lock:
             if state["closed"]:
                 return
-            if label.startswith("🧭 Modul: "):
-                state["module"] = label
+            if text_value.startswith("🧭 Modul: "):
+                payload = text_value[len("🧭 Modul: "):]
+                state["error"] = ""
+                if " · " in payload:
+                    module_part, rest = payload.split(" · ", 1)
+                    state["module"] = module_part.strip()
+                    if rest.startswith("Qadam "):
+                        state["step"] = rest.strip()
+                    else:
+                        state["label"] = rest.strip() or state["label"]
+                else:
+                    state["module"] = payload.strip()
+            elif text_value.startswith("⚠️"):
+                state["error"] = text_value.lstrip("⚠️ ").strip()
+                state["label"] = "xatoni qayta ishlayapman"
             else:
-                state["label"] = label
+                state["label"] = text_value
+                state["error"] = ""
         paint(force=True)
 
     def ticker():
-        while not stopped.wait(3):
+        while not stopped.wait(2):
             paint()
 
     threading.Thread(target=ticker, daemon=True).start()
 
-    def close(success=None):
+    def close(success=None, error=None):
         with lock:
             if state["closed"]:
                 return
             state["closed"] = True
             stopped.set()
-            label = "✅ Javob tayyor" if success is True else "⚠️ Xato" if success is False else "Jarayon tugadi"
-            module = f"\n{state['module']}" if state["module"] else ""
-            text = f"💭 O'ylash yakunlandi\n{label}{module}\n⏱ {int(time.monotonic() - state['start'])}s"
-            try:
-                bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
-            except Exception as error:
-                print("status yakunlanmadi:", type(error).__name__, flush=True)
+            if error:
+                state["error"] = str(error).replace("\n", " ").strip()[:240]
+            label = (
+                "⚠️ Xato yuz berdi" if success is False or (success is True and state["error"])
+                else "✅ Javob tayyor" if success is True
+                else "Jarayon tugadi"
+            )
+            state["label"] = label
+            elapsed = int(time.monotonic() - state["start"])
+            module_line = f"\n🧩 Modul: {state['module']}" if state["module"] else ""
+            step_line = f"\n🪜 {state['step']}" if state["step"] else ""
+            error_line = f"\n⚠️ Xato: {state['error']}" if state["error"] else ""
+            text = (
+                f"💭 Ish yakunlandi\n{label}{module_line}{step_line}{error_line}"
+                f"\n⏱ {elapsed}s"
+            )
+        try:
+            bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
+        except Exception as error:
+            print("status yakunlanmadi:", type(error).__name__, str(error)[:120], flush=True)
 
     return update, close
 
@@ -3513,9 +3939,10 @@ def on_text(message):
         except Exception as error:
             import traceback
             traceback.print_exc()
-            print("ai error:", type(error).__name__, str(error)[:300], flush=True)
-            close(False)
-            safe_reply(message, f"Xato: {type(error).__name__}")
+            err = f"{type(error).__name__}: {str(error)[:250]}"
+            print("ai error:", err, flush=True)
+            close(False, err)
+            safe_reply(message, f"Xato: {err}")
 
     # AI ni alohida fonda ishga tushirish
     threading.Thread(target=process_ai, daemon=True).start()
@@ -3540,9 +3967,12 @@ def on_photo(message):
             f"[rasm] {caption}", content=content, status=update,
         )
     except Exception as error:
-        print("photo error:", error)
-        answer = f"Rasmni o'qiy olmadim: {type(error).__name__}."
-    close()
+        err = f"{type(error).__name__}: {str(error)[:200]}"
+        print("photo error:", err, flush=True)
+        answer = f"Rasmni o'qiy olmadim: {err}"
+        close(False, err)
+    else:
+        close(True)
     add_history(message.chat.id, "user", f"[rasm] {caption}")
     add_history(message.chat.id, "assistant", answer)
     safe_reply(message, answer)
@@ -3585,9 +4015,12 @@ def on_document(message):
             f"[fayl] {doc.file_name}", content=content, status=update,
         )
     except Exception as error:
-        print("doc error:", error)
-        answer = f"Faylni o'qiy olmadim: {type(error).__name__}."
-    close()
+        err = f"{type(error).__name__}: {str(error)[:200]}"
+        print("doc error:", err, flush=True)
+        answer = f"Faylni o'qiy olmadim: {err}"
+        close(False, err)
+    else:
+        close(True)
     add_history(message.chat.id, "user", f"[fayl] {doc.file_name} {caption}".strip())
     add_history(message.chat.id, "assistant", answer)
     safe_reply(message, answer)
@@ -3620,11 +4053,12 @@ def on_voice(message):
             return
         answer = ask_ai(message.chat.id, message.from_user.id, f"[ovoz] {text}", status=update)
     except Exception as error:
-        print("voice error:", type(error).__name__, str(error)[:200], flush=True)
-        close()
-        bot.reply_to(message, f"Ovozni o'qiy olmadim: {type(error).__name__}.")
+        err = f"{type(error).__name__}: {str(error)[:200]}"
+        print("voice error:", err, flush=True)
+        close(False, err)
+        bot.reply_to(message, f"Ovozni o'qiy olmadim: {err}")
         return
-    close()
+    close(True)
     add_history(message.chat.id, "user", f"[ovoz] {text}")
     add_history(message.chat.id, "assistant", answer)
     safe_reply(message, answer)
@@ -3727,10 +4161,22 @@ def run_api_server():
             u = urlparse(self.path)
             q = parse_qs(u.query)
             if u.path == "/health":
+                try:
+                    model_name = get_model(OWNER_ID)
+                except Exception:
+                    model_name = MODEL
+                state_now = load_state()
                 return self._json({
                     "ok": True,
-                    "model": get_model(OWNER_ID),
+                    "model": model_name,
                     "ts": datetime.now(TZ).isoformat(timespec="seconds"),
+                    "owner_only": True,
+                    "data_dir": str(DATA_DIR),
+                    "state_file": str(STATE_FILE),
+                    "last_good_sha": state_now.get("last_good_sha", ""),
+                    "single_service": bool(
+                        (state_now.get("single_service") or {}).get("ok", True)
+                    ),
                 })
             if not self._allowed(q):
                 return self._json({"error": "forbidden"}, 403)
@@ -3759,6 +4205,145 @@ def run_api_server():
     server.serve_forever()
 
 
+# ---------------------------------------------------------------- bitta token = bitta servis
+_INSTANCE_LOCK = None
+
+
+def _railway_gql(query, variables=None):
+    if not RW_TOKEN:
+        return None
+    headers = {"Content-Type": "application/json"}
+    if RW_TOKEN.startswith("rlwy_proj_"):
+        headers["Project-Access-Token"] = RW_TOKEN
+    else:
+        headers["Authorization"] = f"Bearer {RW_TOKEN}"
+    response = requests.post(
+        RW_API,
+        headers=headers,
+        json={"query": query, "variables": variables or {}},
+        timeout=15,
+    )
+    return response.json()
+
+
+def _find_duplicate_token_service():
+    """Railway loyihasida aynan shu BOT_TOKEN boshqa servisda ham ishlatilmasin."""
+    if not (RW_TOKEN and TOKEN_FINGERPRINT and RW_PROJECT and RW_ENV and SERVICE_ID):
+        return None
+    try:
+        j = _railway_gql(
+            'query { project(id: "' + RW_PROJECT + '") '
+            "{ services { edges { node { id name } } } } }"
+        )
+        if not isinstance(j, dict) or j.get("errors"):
+            return None
+        project = (j.get("data") or {}).get("project") or {}
+        edges = ((project.get("services") or {}).get("edges")) or []
+        for edge in edges:
+            node = edge.get("node") if isinstance(edge, dict) else None
+            if not isinstance(node, dict):
+                continue
+            sid = str(node.get("id") or "")
+            if not sid or sid == SERVICE_ID:
+                continue
+            q = (
+                'query { variablesForServiceDeployment(projectId: "' + RW_PROJECT
+                + '", environmentId: "' + RW_ENV
+                + '", serviceId: "' + sid + '") }'
+            )
+            vj = _railway_gql(q)
+            if not isinstance(vj, dict) or vj.get("errors"):
+                continue
+            variables = (vj.get("data") or {}).get("variablesForServiceDeployment") or {}
+            token = variables.get("BOT_TOKEN") if isinstance(variables, dict) else None
+            if token and hashlib.sha256(str(token).encode()).hexdigest()[:12] == TOKEN_FINGERPRINT:
+                return {"id": sid, "name": str(node.get("name") or sid)}
+    except Exception as error:
+        print("duplicate token check xatosi:", type(error).__name__, str(error)[:120], flush=True)
+    return None
+
+
+def _acquire_instance_lock():
+    global _INSTANCE_LOCK
+    if _INSTANCE_LOCK is not None:
+        return True, ""
+    if fcntl is None:
+        return True, ""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        handle = open(DATA_DIR / ".bot.lock", "a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            return False, "boshqa jarayon shu token bilan ishlayapti"
+        handle.seek(0)
+        handle.truncate()
+        handle.write(
+            f"pid={os.getpid()} service={SERVICE_ID} token={TOKEN_FINGERPRINT}\n"
+        )
+        handle.flush()
+        _INSTANCE_LOCK = handle
+        state = load_state()
+        state["instance"] = {
+            "service_id": SERVICE_ID,
+            "service_name": SERVICE_NAME,
+            "token_fp": TOKEN_FINGERPRINT,
+            "pid": os.getpid(),
+            "started_at": _utc_now(),
+        }
+        state["owner_only"] = True
+        save_state(state)
+        return True, ""
+    except Exception as error:
+        print("instance lock xatosi:", type(error).__name__, str(error)[:120], flush=True)
+        return True, ""
+
+
+def ensure_single_service_before_polling():
+    ok, reason = _acquire_instance_lock()
+    if not ok:
+        msg = f"⚠️ Bitta token = bitta servis: {reason}. Polling to'xtatildi."
+        print("SINGLE_SERVICE_BLOCK:", reason, flush=True)
+        try:
+            safe_send(OWNER_ID, msg)
+        except Exception:
+            pass
+        return False
+    duplicate = _find_duplicate_token_service()
+    if duplicate:
+        msg = (
+            "⚠️ Bitta token = bitta servis buzilgan: "
+            f"{duplicate['name']} ({duplicate['id']}) ham shu BOT_TOKEN bilan ishlayapti. "
+            "409 Conflict chiqmasligi uchun polling to'xtatildi. Dublikat servisni o'chiring."
+        )
+        print("SINGLE_SERVICE_BLOCK:", msg, flush=True)
+        state = load_state()
+        state["single_service"] = {
+            "ok": False,
+            "duplicate": duplicate,
+            "checked_at": _utc_now(),
+        }
+        last_alert = float(state.get("single_service_alert_ts") or 0)
+        if time.time() - last_alert > 600:
+            try:
+                safe_send(OWNER_ID, msg)
+            except Exception:
+                pass
+            state["single_service_alert_ts"] = time.time()
+        save_state(state)
+        return False
+    state = load_state()
+    state["single_service"] = {
+        "ok": True,
+        "service_id": SERVICE_ID,
+        "service_name": SERVICE_NAME,
+        "checked_at": _utc_now(),
+    }
+    save_state(state)
+    return True
+
+
 # ---------------------------------------------------------------- main
 if __name__ == "__main__":
     print(
@@ -3771,6 +4356,24 @@ if __name__ == "__main__":
         ),
         flush=True,
     )
+    init_secrets_env()
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        load_state()
+        if not STATE_FILE.exists():
+            save_state(load_state())
+    except Exception as error:
+        print("data workspace xatosi:", type(error).__name__, str(error)[:120], flush=True)
+    for _schema_label, _schema_group in (
+        ("TOOLS", TOOLS),
+        ("GITHUB_SCHEMAS", globals().get("GITHUB_SCHEMAS") or []),
+        ("RAILWAY_SCHEMAS", globals().get("RAILWAY_SCHEMAS") or []),
+    ):
+        _valid_schemas, _schema_errors = validate_tools(_schema_group)
+        print(
+            f"SCHEMA_AUDIT {_schema_label}: yaroqli={len(_valid_schemas)} xato={len(_schema_errors)}",
+            flush=True,
+        )
     init_db()
     if os.getenv("ALTRA_RESET_MODEL") == "1":
         with db() as conn:
@@ -3789,12 +4392,18 @@ if __name__ == "__main__":
         start_bg("api_server", _api)
 
     def startup_health_check():
-        # DB_PATH/MEM_DIR must be on a Railway volume for state to survive deploys.
-        state_path = Path(os.getenv("SAFETY_STATE_PATH", str(MEM_DIR / "safety_state.json")))
-        previous = None
+        # Doimiy Volume: DATA_DIR/state.json (last_good_sha, active_task, memory).
+        previous = load_state().get("last_good_sha") or ""
+        if not previous:
+            legacy = MEM_DIR / "safety_state.json"
+            try:
+                if legacy.is_file():
+                    legacy_data = json.loads(legacy.read_text(encoding="utf-8"))
+                    if isinstance(legacy_data, dict):
+                        previous = str(legacy_data.get("last_good_sha") or "")
+            except Exception:
+                previous = ""
         try:
-            if state_path.exists():
-                previous = json.loads(state_path.read_text(encoding="utf-8")).get("last_good_sha")
             time.sleep(15)
             port = int(os.getenv("PORT", "8080"))
             response = requests.get(f"http://127.0.0.1:{port}/health", timeout=10)
@@ -3804,42 +4413,31 @@ if __name__ == "__main__":
                 raise RuntimeError("ok true emas")
             sha = os.getenv("RAILWAY_GIT_COMMIT_SHA", "").strip()
             if sha:
-                state_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = state_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"last_good_sha": sha}), encoding="utf-8")
-                tmp.replace(state_path)
+                state = load_state()
+                state["last_good_sha"] = sha
+                save_state(state)
                 message = "✅ Yangi versiya ishga tushdi, /health 200"
             else:
                 message = "⚠️ /health 200, lekin commit SHA topilmadi; last_good_sha yangilanmadi."
         except Exception as error:
             known = previous if previous else "mavjud emas"
-            message = (f"⚠️ Safety Net: /health yoki state tekshiruvi xato ({type(error).__name__}: "
-                       f"{str(error)[:100]}). Oxirgi yaxshi commit: {known}. "
-                       "Avtomatik qaytarilmadi; Railway'da oxirgi ishlagan deployni tiklang.")
+            message = (
+                f"⚠️ Safety Net: /health yoki state tekshiruvi xato ({type(error).__name__}: "
+                f"{str(error)[:100]}). Oxirgi yaxshi commit: {known}. "
+                "Avtomatik qaytarilmadi; Railway'da oxirgi ishlagan deployni tiklang."
+            )
         # Startup xabari cooldown: ketma-ket restartlarda har safar yubormaslik (3 daqiqa)
         try:
             now_ts = time.time()
-            last_ts = 0.0
-            try:
-                if state_path.exists():
-                    last_ts = float(json.loads(state_path.read_text(encoding="utf-8")).get("last_startup_msg_ts") or 0)
-            except Exception:
-                last_ts = 0.0
+            state = load_state()
+            last_ts = float(state.get("last_startup_msg_ts") or 0)
             if now_ts - last_ts < 180:
                 print("Startup xabari cooldown ichida — yuborilmadi", flush=True)
             else:
                 safe_send(OWNER_ID, message)
-                try:
-                    state_path.parent.mkdir(parents=True, exist_ok=True)
-                    cur = {}
-                    if state_path.exists():
-                        cur = json.loads(state_path.read_text(encoding="utf-8")) or {}
-                    cur["last_startup_msg_ts"] = now_ts
-                    tmp = state_path.with_suffix(".tmp")
-                    tmp.write_text(json.dumps(cur), encoding="utf-8")
-                    tmp.replace(state_path)
-                except Exception as state_err:
-                    print("Startup cooldown state xatosi:", type(state_err).__name__, flush=True)
+                state = load_state()
+                state["last_startup_msg_ts"] = now_ts
+                save_state(state)
         except Exception as error:
             print("Startup xabar xatosi:", type(error).__name__, flush=True)
 
@@ -3855,10 +4453,48 @@ if __name__ == "__main__":
         )
     except Exception as _mod_log_err:
         print("MODULLAR log xatosi:", _mod_log_err, flush=True)
-    print(f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}")
+    print(
+        f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. "
+        f"Data: {DATA_DIR}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}",
+        flush=True,
+    )
+    while not ensure_single_service_before_polling():
+        time.sleep(60)
     while True:
         try:
-            bot.infinity_polling(timeout=60, long_polling_timeout=30)
+            # Telebot'ning infinity_polling'i 409 ni yutib yuboradi; o'zimiz polling
+            # qilamiz — conflict aniq loglanadi va 60s kutib qayta urinamiz.
+            updates = bot.get_updates(
+                offset=(getattr(bot, "last_update_id", 0) or 0) + 1,
+                timeout=60,
+                long_polling_timeout=30,
+            )
+            if updates:
+                bot.process_new_updates(updates)
         except Exception as error:
-            print("polling crash:", error)
-            time.sleep(5)
+            message = str(error)
+            error_code = getattr(error, "error_code", None) or getattr(error, "code", None)
+            if error_code == 409 or "409" in message or "conflict" in message.casefold():
+                print(
+                    "POLLING_409_CONFLICT: bitta token boshqa servisda ham polling qilyapti:",
+                    type(error).__name__,
+                    message[:200],
+                    flush=True,
+                )
+                try:
+                    state = load_state()
+                    last_alert = float(state.get("conflict_alert_ts") or 0)
+                    if time.time() - last_alert > 600:
+                        safe_send(
+                            OWNER_ID,
+                            "⚠️ 409 Conflict: bitta token boshqa servisda ham ishlayapti. "
+                            "Dublikat servisni o'chiring — bitta token = bitta servis.",
+                        )
+                        state["conflict_alert_ts"] = time.time()
+                        save_state(state)
+                except Exception:
+                    pass
+                time.sleep(60)
+            else:
+                print("polling crash:", type(error).__name__, message[:200], flush=True)
+                time.sleep(5)
