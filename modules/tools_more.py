@@ -444,4 +444,81 @@ EXTRA_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_file",
+            "description": (
+                "Serverdagi (/data ichidagi) tayyor faylni — grafik, jadval, hisobot, arxiv, "
+                "skript natijasini — Telegramga hujjat sifatida yuboradi. Maxfiy fayllar yuborilmaydi."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "/data/... fayl yo'li"},
+                    "caption": {"type": "string", "description": "qisqa izoh"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "trigger_add",
+            "description": (
+                "Fon kuzatuvchi trigger qo'shadi: sayt/URL javobini yoki Railway deploy holatini "
+                "har N daqiqada tekshiradi va o'zgarishda (yiqilishi/tiklanishi) egaga Telegramga yozadi. "
+                "Faqat o'qish — hech narsani o'zgartirmaydi."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "trigger nomi (masalan altronai-health)"},
+                    "kind": {
+                        "type": "string",
+                        "enum": ["http", "railway_deploy"],
+                        "description": "http — URL tekshiruvi; railway_deploy — oxirgi deploy holati",
+                    },
+                    "target": {"type": "string", "description": "http uchun to'liq URL; railway uchun bo'sh qoldirish mumkin"},
+                    "every_min": {"type": "integer", "description": "tekshirish oralig'i daqiqada, 5-1440 (standart 5)"},
+                    "expected_status": {"type": "integer", "description": "kutilgan HTTP status, standart 200"},
+                    "contains": {"type": "string", "description": "ixtiyoriy: javob matnida bo'lishi kerak bo'lgan so'z"},
+                    "service_id": {"type": "string", "description": "railway_deploy uchun ixtiyoriy service id"},
+                },
+                "required": ["name", "kind"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "trigger_list",
+            "description": "Mavjud fon triggerlari, ularning holati va oxirgi tekshiruv vaqti.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "trigger_remove",
+            "description": "Fon triggerini nomi bo'yicha o'chiradi.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "webhook_info",
+            "description": (
+                "Tashqi servislar (masalan GitHub webhook) xabar yuboradigan maxfiy webhook URL'ini "
+                "qaytaradi. URL'ni begona odamga berma; faqat egasiga ko'rsat."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 ]
