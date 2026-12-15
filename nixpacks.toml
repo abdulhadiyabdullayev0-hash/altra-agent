@@ -1,2 +1,0 @@
-[phases.build]
-cmds = ["PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers python -m playwright install --with-deps chromium"]
