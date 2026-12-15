@@ -19,7 +19,12 @@ Railway Volume `/data` ga ulanadi (`RAILWAY_VOLUME_MOUNT_PATH`). Kod `DATA_DIR`
   olinadi; 409 Conflict bo'lsa polling to'xtatilib, sabab egaga xabar qilinadi.
 - Har bir tool sxemasi API'ga yuborishdan oldin validatordan o'tadi
   (`type == "function"`, `function.name`, `parameters.type == "object"`).
-- Status UI: qadam, modul, taymer va aniq xato.
+- Status UI: qadam, modul, taymer va aniq xato; yakuniy javob yuborilgach status
+  xabari chatdan o'chiriladi.
+- Token ulash: ega GitHub (`ghp_…` / `github_pat_…`) yoki Railway (`rlwy_…`) tokenini
+  chatda yuborsa, `save_token` uni tekshiradi, `/data/.secrets/.env` ga (`OWNER_GH_TOKEN` /
+  `OWNER_RW_TOKEN`) saqlaydi va runtime globallarini darhol yangilaydi — deploy shart emas.
+  Token qiymati javobda, statusda, `agent.db` historyda va logda chiqmaydi.
 
 ## Ishga tushirish
 

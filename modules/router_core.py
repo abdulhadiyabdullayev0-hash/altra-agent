@@ -3,7 +3,7 @@
 DEV_WORDS = [
     "speakly", "loyiha", "boshla", "davom", "hop", "ha", "nega", "qil",
     "yarat", "tuzat", "qo'sh", "github", "repo", "bot.py", "deploy",
-    "railway", "env", "push", "router",
+    "railway", "env", "push", "router", "token", "kalit", "ulan", "secret",
 ]
 
 # Oldingi faol modul bo'lsa, qisqa xabar ham dev kontekstda qoladi.
@@ -32,7 +32,7 @@ def route_tools(text: str, history_snippet: str = "") -> list:
 
     # 1) Kod / GitHub / loyiha / speakly — railway ham doim birga.
     if any(w in both for w in ("speakly", "github", "repo", "bot.py", "push", "deploy", "loyiha", "kod",
-                               "railway", "service", "servis", "env", "rw_")):
+                               "railway", "service", "servis", "env", "rw_", "token", "kalit", "ulan", "secret")):
         return ["github", "railway"][:MAX_MODULES]
 
     # 2) Health / HTTP / endpoint tekshiruv

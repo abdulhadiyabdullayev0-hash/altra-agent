@@ -9,7 +9,8 @@ import time
 import requests
 
 RW_TOKEN = (
-    os.getenv("ALTRA_RW_TOKEN")
+    os.getenv("OWNER_RW_TOKEN")
+    or os.getenv("ALTRA_RW_TOKEN")
     or os.getenv("RAILWAY_TOKEN")
     or os.getenv("RAILWAY_API_TOKEN")
     or ""

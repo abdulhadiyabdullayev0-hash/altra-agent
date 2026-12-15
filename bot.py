@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -69,9 +70,9 @@ STATE_FILE = DATA_DIR / "state.json"
 SECRETS_DIR = DATA_DIR / ".secrets"
 SECRETS_FILE = SECRETS_DIR / ".env"
 SECRET_ENV_KEYS = (
-    "BOT_TOKEN", "OPENAI_API_KEY", "ALTRA_OPENAI_KEY", "ALTRA_GH_TOKEN",
-    "ALTRA_RW_TOKEN", "RAILWAY_TOKEN", "ALTRA_CF_TOKEN", "ALTRA_BRAVE_KEY",
-    "ALTRA_API_KEY",
+    "BOT_TOKEN", "OPENAI_API_KEY", "ALTRA_OPENAI_KEY", "OWNER_GH_TOKEN",
+    "ALTRA_GH_TOKEN", "OWNER_RW_TOKEN", "ALTRA_RW_TOKEN", "RAILWAY_TOKEN",
+    "ALTRA_CF_TOKEN", "ALTRA_BRAVE_KEY", "ALTRA_API_KEY",
 )
 
 
@@ -143,6 +144,34 @@ def init_secrets_env():
         print("secrets .env yozilmadi:", type(error).__name__, flush=True)
 
 
+def _write_secret_value(key, value):
+    """Bitta maxfiy kalitni DATA_DIR/.secrets/.env ga xavfsiz yozadi."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    SECRETS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(SECRETS_DIR, 0o700)
+    except OSError:
+        pass
+    values = _read_secrets_file()
+    values[key] = str(value)
+    lines = ["# ALTRA maxfiy kalitlari — git'ga qo'shilmaydi"]
+    for name in sorted(values):
+        if values[name] in (None, ""):
+            continue
+        lines.append(f"{name}=" + json.dumps(str(values[name]), ensure_ascii=False))
+    tmp = SECRETS_FILE.with_name(f".env.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(SECRETS_FILE)
+    try:
+        os.chmod(SECRETS_FILE, 0o600)
+    except OSError:
+        pass
+
+
 _load_secrets_env()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
@@ -158,10 +187,16 @@ TRANSCRIBE_MODEL = os.getenv("ALTRA_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 
 # Qo'llar: faqat o'z repo va o'z Railway loyihasi (boshqasiga ruxsat yo'q)
-GH_TOKEN = os.getenv("ALTRA_GH_TOKEN", "")
+GH_TOKEN = (
+    os.getenv("OWNER_GH_TOKEN")
+    or os.getenv("ALTRA_GH_TOKEN")
+    or os.getenv("GH_TOKEN")
+    or ""
+)
 GH_REPO = os.getenv("ALTRA_GH_REPO", "abdulhadiyabdullayev0-hash/altra-agent")
 RW_TOKEN = (
-    os.getenv("ALTRA_RW_TOKEN")
+    os.getenv("OWNER_RW_TOKEN")
+    or os.getenv("ALTRA_RW_TOKEN")
     or os.getenv("RAILWAY_TOKEN")
     or os.getenv("RAILWAY_API_TOKEN")
     or ""
@@ -180,6 +215,22 @@ HISTORY_LIMIT = 14
 TOKEN_FINGERPRINT = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()[:12] if BOT_TOKEN else ""
 SERVICE_ID = os.getenv("RAILWAY_SERVICE_ID", "") or RW_SERVICE
 SERVICE_NAME = os.getenv("RAILWAY_SERVICE_NAME", "")
+
+
+def _sync_module_tokens():
+    """bot.py va modullardagi token globallarini bir xil holatga keltiradi."""
+    try:
+        gh_mod = sys.modules.get("modules.tools_github")
+        if gh_mod is not None:
+            gh_mod.GH_TOKEN = GH_TOKEN
+        rw_mod = sys.modules.get("modules.tools_railway")
+        if rw_mod is not None:
+            rw_mod.RW_TOKEN = RW_TOKEN
+    except Exception as error:
+        print("token sync xatosi:", type(error).__name__, str(error)[:120], flush=True)
+
+
+_sync_module_tokens()
 
 if not BOT_TOKEN or not OPENAI_API_KEY or not OWNER_ID:
     raise SystemExit("BOT_TOKEN, OPENAI_API_KEY, OWNER_ID kerak")
@@ -424,6 +475,7 @@ def seed_facts():
 
 
 def add_history(chat_id, role, content):
+    content = redact_secrets(content)
     with db() as conn:
         conn.execute(
             "INSERT INTO history(chat_id, role, content, ts) VALUES (?,?,?,?)",
@@ -1671,6 +1723,215 @@ def env_set(name, value, project_id=None, environment_id=None, service_id=None):
     return out
 
 
+# ---------------------------------------------------------------- owner tokenlari
+_TOKEN_PATTERNS = (
+    ("github", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
+    ("github", re.compile(r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])")),
+    ("railway", re.compile(r"(?<![A-Za-z0-9_])rlwy_[A-Za-z0-9_\-]{12,}")),
+)
+
+
+def extract_owner_tokens(text):
+    """Matndan GitHub/Railway tokenlarini topib, ularni yashirilgan matn bilan qaytaradi."""
+    cleaned = str(text or "")
+    found = []
+    seen = set()
+    for kind, pattern in _TOKEN_PATTERNS:
+        try:
+            matches = pattern.findall(cleaned)
+        except Exception:
+            matches = []
+        for match in matches:
+            if match in seen:
+                continue
+            seen.add(match)
+            found.append((kind, match))
+            cleaned = cleaned.replace(match, "[token yashirildi]")
+    return found, cleaned
+
+
+def redact_secrets(text):
+    """Javob, xotira va historyga token qiymati tushmasligi uchun niqoblaydi."""
+    value = str(text or "")
+    for _, pattern in _TOKEN_PATTERNS:
+        try:
+            value = pattern.sub("[token yashirildi]", value)
+        except Exception:
+            pass
+    return value
+
+
+def _normalize_token_kind(name, token):
+    n = str(name or "").strip().lower()
+    aliases = {
+        "github": "github", "gh": "github", "gh_token": "github",
+        "altra_gh_token": "github", "github_token": "github", "owner_gh_token": "github",
+        "railway": "railway", "rw": "railway", "rw_token": "railway",
+        "railway_token": "railway", "railway_api_token": "railway",
+        "altra_rw_token": "railway", "owner_rw_token": "railway",
+    }
+    if n in aliases:
+        return aliases[n]
+    if n and n not in ("auto", "token", "ulash"):
+        return ""
+    t = str(token or "")
+    if t.startswith(("ghp_", "gho_", "ghu_", "ghs_", "github_pat_")):
+        return "github"
+    if t.startswith("rlwy_"):
+        return "railway"
+    return ""
+
+
+def _github_token_check(token):
+    try:
+        response = requests.get(
+            "https://api.github.com/user",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "ALTRA-agent",
+            },
+            timeout=30,
+        )
+    except Exception as error:
+        return False, f"tarmoq xatosi ({type(error).__name__})", ""
+    if response.status_code == 200:
+        try:
+            data = response.json()
+        except Exception:
+            data = {}
+        login = str((data or {}).get("login") or "github")
+        return True, "", login
+    if response.status_code in (401, 403):
+        return False, f"token qabul qilinmadi (HTTP {response.status_code})", ""
+    return False, f"GitHub javobi HTTP {response.status_code}", ""
+
+
+def _railway_auth_headers(token):
+    if str(token).startswith("rlwy_proj_"):
+        return {"Project-Access-Token": token, "Content-Type": "application/json"}
+    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+
+def _railway_token_check(token):
+    headers = _railway_auth_headers(token)
+    queries = (
+        "query{projects{edges{node{id name}}}}",
+        "query{me{id name email}}",
+    )
+    last_error = ""
+    for query in queries:
+        try:
+            response = requests.post(
+                RW_API, headers=headers, json={"query": query}, timeout=30
+            )
+        except Exception as error:
+            return False, f"tarmoq xatosi ({type(error).__name__})", []
+        try:
+            payload = response.json()
+        except Exception:
+            payload = {}
+        if (
+            response.status_code == 200
+            and isinstance(payload, dict)
+            and isinstance(payload.get("data"), dict)
+            and not payload.get("errors")
+        ):
+            data = payload.get("data") or {}
+            if isinstance(data.get("projects"), dict):
+                edges = (data.get("projects") or {}).get("edges") or []
+                names = []
+                for edge in edges:
+                    if isinstance(edge, dict) and isinstance(edge.get("node"), dict):
+                        nm = str(edge["node"].get("name") or "").strip()
+                        if nm:
+                            names.append(nm)
+                return True, "", names
+            if data.get("me") is not None:
+                return True, "", []
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if isinstance(errors, list) and errors:
+            first = errors[0] if isinstance(errors[0], dict) else {}
+            last_error = str(first.get("message") or "GraphQL xatosi")[:140]
+        else:
+            last_error = f"HTTP {response.status_code}"
+        if response.status_code in (401, 403) or "unauthor" in last_error.casefold():
+            break
+    return False, last_error or "javob bo'sh", []
+
+
+def _record_connection(kind, account="", detail=""):
+    try:
+        state = load_state()
+        connections = state.get("connections") if isinstance(state.get("connections"), dict) else {}
+        connections[kind] = {
+            "connected": True,
+            "account": str(account or "")[:120],
+            "detail": str(detail or "")[:240],
+            "updated_at": _utc_now(),
+        }
+        state["connections"] = connections
+        save_state(state)
+    except Exception as error:
+        print("connection state xatosi:", type(error).__name__, str(error)[:120], flush=True)
+
+
+def save_token(name="auto", token=""):
+    """Ega bergan GitHub/Railway tokenini tekshiradi, /data/.secrets/.env ga saqlaydi va darhol ulaydi."""
+    global GH_TOKEN, RW_TOKEN
+    token = str(token or "").strip().strip('"').strip("'")
+    if not token:
+        return "Token bo'sh — GitHub yoki Railway tokenini yuboring."
+    if len(token) > 500 or any(ch.isspace() for ch in token):
+        return "Token formati noto'g'ri: bitta qator bo'lishi kerak."
+    kind = _normalize_token_kind(name, token)
+    if not kind:
+        return "Token turini aniqlay olmadim. Token nomini 'github' yoki 'railway' deb ko'rsating."
+    if kind == "github":
+        ok, err, login = _github_token_check(token)
+        if not ok:
+            return f"GitHub ulanmadi: {err}. Token saqlanmadi."
+        try:
+            _write_secret_value("OWNER_GH_TOKEN", token)
+        except Exception as error:
+            return f"GitHub tokenini /data/.secrets/.env ga saqlab bo'lmadi: {type(error).__name__}"
+        os.environ["OWNER_GH_TOKEN"] = token
+        os.environ["ALTRA_GH_TOKEN"] = token
+        os.environ["GH_TOKEN"] = token
+        GH_TOKEN = token
+        _sync_module_tokens()
+        _record_connection("github", account=login)
+        return (
+            f"✅ GitHub ulandi: @{login}. Token {SECRETS_FILE} ga saqlandi — "
+            "repo o'qish, tahrirlash va push asboblari darhol ishlaydi. Deploy kerak emas."
+        )
+    ok, err, projects = _railway_token_check(token)
+    if not ok:
+        return f"Railway ulanmadi: {err}. Token saqlanmadi."
+    try:
+        _write_secret_value("OWNER_RW_TOKEN", token)
+    except Exception as error:
+        return f"Railway tokenini /data/.secrets/.env ga saqlab bo'lmadi: {type(error).__name__}"
+    os.environ["OWNER_RW_TOKEN"] = token
+    os.environ["ALTRA_RW_TOKEN"] = token
+    os.environ["RAILWAY_TOKEN"] = token
+    RW_TOKEN = token
+    _sync_module_tokens()
+    detail = ", ".join(projects[:5])
+    _record_connection("railway", account=detail, detail=f"{len(projects)} loyiha")
+    if projects:
+        shown = ", ".join(projects[:3])
+        return (
+            f"✅ Railway ulandi: {len(projects)} loyiha ko'rindi ({shown}). "
+            f"Token {SECRETS_FILE} ga saqlandi — deploy, env va log asboblari darhol ishlaydi. "
+            "Deploy kerak emas."
+        )
+    return (
+        f"✅ Railway ulandi. Token {SECRETS_FILE} ga saqlandi — "
+        "deploy, env va log asboblari darhol ishlaydi. Deploy kerak emas."
+    )
+
+
 def _dep_ids(project_id, env_id, service_id):
     pid = project_id or RW_PROJECT
     eid = env_id or RW_ENV
@@ -2492,6 +2753,24 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_token",
+            "description": (
+                "Ega bergan GitHub yoki Railway tokenini qabul qilish: tekshiradi, "
+                "/data/.secrets/.env ichida saqlaydi va darhol ulaydi. Token qiymatini javobda chiqarma."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "github yoki railway (bo'sh — tokendan aniqlanadi)"},
+                    "token": {"type": "string", "description": "Maxfiy token qiymati"},
+                },
+                "required": ["token"],
+            },
+        },
+    },
 ]
 
 
@@ -2712,6 +2991,8 @@ def _run_tool_raw(name, args, chat_id, user_id):
             args.get("name"), args.get("value"),
             args.get("project_id"), args.get("environment_id"), args.get("service_id"),
         )
+    if name == "save_token":
+        return save_token(args.get("name") or "auto", args.get("token"))
     if name == "gh_repos":
         return gh_repos()
     if name == "gh_create":
@@ -2884,9 +3165,13 @@ Qoidalar:
 - Javob 3-6 jumla; uzun ro'yxat faqat hisobot/cheklist so'ralganda.
 - Hech qanday sirni (token, parol, kalit) chiqarma va so'ralsa ham berma.
 - Ega SHAXSIY chatda token/kalit yuborsa (masalan «BRAVE_KEY=BSA...» yoki shunchaki kalit matni):
-  uni QABUL QIL — bu egasining o'z kaliti, o'z chatida. env_set bilan joyiga qo'y (nomi
-  aytilmasa, vazifasiga qarab nomla), keyin deploy kerak bo'lsa ayt. «Xavfsizlik» deb rad etma.
+  GitHub yoki Railway tokeni bo'lsa save_token bilan QABUL QIL — tekshirib /data/.secrets/.env ga
+  saqlaydi va darhol ulaydi. Boshqa kalitlarni env_set bilan joyiga qo'y (nomi aytilmasa,
+  vazifasiga qarab nomla), keyin deploy kerak bo'lsa ayt. «Xavfsizlik» deb rad etma.
   Qiymatni javobda, status qatorida yoki logda QAYTA CHIQARMA — faqat «NOM: o'rnatildi» deb ayt.
+- Senda GitHub va Railway asboblari haqiqatan mavjud (repo_list, repo_read, repo_edit,
+  deploy_status, deploy_now, env_set va h.k.). «Menda repo/Railway vositalari yo'q» deb
+  aytish taqiqlanadi — kerakli asbobni chaqir.
   Rad etish faqat uch holatda: so'rovchi ega emas, so'rov guruhda, yoki kalitni begona
   odamga/ilovaga uzatish so'ralgan.
 - Senda GitHub va Railway'ga to'liq kirish bor: repo_list, repo_search, repo_read, repo_write,
@@ -3045,8 +3330,8 @@ TOOL_MODULES = {
     "open_knowledge": {"http_request", "fetch_url"},
     "media_files": {"fetch_url", "http_request"},
     "memory_tasks": {"remember", "recall", "set_reminder", "list_reminders", "add_task", "list_tasks", "done_task"},
-    "github": {"repo_list", "repo_search", "repo_read", "repo_write", "repo_edit", "py_check", "gh_repos", "gh_create", "publish_site", "set_menu_button"},
-    "railway": {"env_get", "env_set", "rw_projects", "rw_tree", "rw_create_project", "rw_create_service", "rw_set_vars", "rw_domains", "deploy_status", "deploy_logs", "deploy_now", "deploy_watch", "deploy_back", "deploy_history", "http_request"},
+    "github": {"repo_list", "repo_search", "repo_read", "repo_write", "repo_edit", "py_check", "gh_repos", "gh_create", "publish_site", "set_menu_button", "save_token"},
+    "railway": {"env_get", "env_set", "save_token", "rw_projects", "rw_tree", "rw_create_project", "rw_create_service", "rw_set_vars", "rw_domains", "deploy_status", "deploy_logs", "deploy_now", "deploy_watch", "deploy_back", "deploy_history", "http_request"},
     "dns_cloudflare": {"cf_zones", "cf_dns_list", "cf_dns_set", "site_check", "dns_lookup", "rw_domains"},
     "skills": {"skill_list", "skill_read"},
     "core": {"recall", "web_search", "set_model", "background_task", "list_jobs"},
@@ -3081,7 +3366,7 @@ def short_followup(text):
 DEV_WORDS = (
     "speakly", "loyiha", "boshla", "davom", "davom et", "hop", "ha", "nega", "qil",
     "yarat", "tuzat", "qo'sh", "qosh", "github", "railway", "repo", "deploy",
-    "env", "token", "kalit", "bot.py", "kod", "push", "router", "persona",
+    "env", "token", "kalit", "ulan", "ulanish", "bot.py", "kod", "push", "router", "persona",
     "service", "servis", "deploy_status", "rw_",
     "funksiya", "dastur", "xato", "error", "bug", "tekshir", "check", "log",
     "rollback", "health", "endpoint", "api", "sayt", "sahifa", "html", "py_check",
@@ -3162,7 +3447,7 @@ def route_tools(user_text, history, model, active_modules=None):
                 module_names = mod_route_tools(user_text, "")
                 low_text = str(user_text or "").casefold()
                 # github+railway birga so'ralsa — ikkalasi ham majburiy.
-                if any(w in low_text for w in ("github", "railway", "deploy", "service", "servis", "env", "rw_")):
+                if any(w in low_text for w in ("github", "railway", "deploy", "service", "servis", "env", "rw_", "token", "kalit", "secret", "ulan")):
                     module_names = list(dict.fromkeys(list(module_names or []) + ["github", "railway"]))
                 if any(w in low_text for w in ("health", "http", "url", "endpoint", "tekshir", "holat", "deploy_status")):
                     module_names = list(dict.fromkeys(list(module_names or []) + ["railway"]))
@@ -3235,7 +3520,9 @@ def route_tools(user_text, history, model, active_modules=None):
                 value = item.get("content")
                 if isinstance(value, str):
                     context.append(item.get("role", "") + ": " + value[:400])
-            router_model = MODEL
+            router_model = model if model and model != "auto" else (
+                MODEL if MODEL and MODEL != "auto" else cheap_model()
+            )
             r = client_for(router_model).chat.completions.create(
                 model=router_model,
                 messages=[
@@ -3262,9 +3549,9 @@ def route_tools(user_text, history, model, active_modules=None):
         if any(x in text for x in ("yarat", "yangi", "sayt", "pages")):
             priority += ["publish_site", "gh_create", "gh_repos"]
     if "railway" in selected:
-        priority += ["deploy_status", "deploy_logs", "deploy_watch", "deploy_now", "deploy_back", "rw_projects", "rw_tree", "rw_domains", "env_get", "env_set", "rw_set_vars", "rw_create_project", "rw_create_service", "deploy_history", "http_request"]
+        priority += ["deploy_status", "deploy_logs", "deploy_watch", "deploy_now", "deploy_back", "rw_projects", "rw_tree", "rw_domains", "env_get", "env_set", "save_token", "rw_set_vars", "rw_create_project", "rw_create_service", "deploy_history", "http_request"]
         if any(x in text for x in ("token", "kalit", "env", "secret")):
-            priority += ["env_set", "env_get", "rw_set_vars", "rw_projects", "rw_tree"]
+            priority += ["save_token", "env_set", "env_get", "rw_set_vars", "rw_projects", "rw_tree"]
     # Faqat haqiqiy HTTP/health so'rovida qo'shimcha HTTP asbobi beriladi.
     if any(word in text for word in ("health", "http", "url", "endpoint", "holat")):
         names.add("http_request")
@@ -3352,6 +3639,18 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
             else:
                 # Legacy schema lives in TOOLS; absence should be visible in the API log.
                 print("FASTFIX: http_request schema topilmadi", flush=True)
+            save_token_schema = next(
+                (tool for tool in TOOLS if isinstance(tool, dict)
+                 and isinstance(tool.get("function"), dict)
+                 and tool["function"].get("name") == "save_token"),
+                None,
+            )
+            if save_token_schema and not any(
+                isinstance(t, dict) and isinstance(t.get("function"), dict)
+                and t["function"].get("name") == "save_token"
+                for t in selected_tools
+            ):
+                selected_tools.append(save_token_schema)
             modules = ["github", "railway", "http"]
             module_label = "github+railway+http"
         selected_tools, schema_errors = prepare_tools(selected_tools)
@@ -3386,6 +3685,16 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         if schema_errors:
             print("TOOL_SCHEMA_VALIDATOR (fallback):", len(schema_errors), flush=True)
         module_label = "+".join(fallback_modules)
+    if api_tools:
+        current_tool_names = [
+            tool.get("function", {}).get("name") or tool.get("name", "?")
+            for tool in api_tools if isinstance(tool, dict)
+        ]
+        messages[0]["content"] += (
+            "\nHOZIR MAVJUD ASBOBLAR: " + ", ".join(str(n) for n in current_tool_names[:30]) +
+            ". Bu asboblar senga haqiqatan berilgan — kerak bo'lsa chaqir. "
+            "«Menda vositalar yo'q» deb aytish xato; javob berishdan oldin mos asbobni ishlat."
+        )
     used = set()
     revisions = 0
     leaks = 0
@@ -3585,6 +3894,7 @@ def clean_answer(text):
         return text
     lines = str(text).splitlines()
     t = "\n".join(line for line in lines if not BAD_MARK.search(line))
+    t = redact_secrets(t)
     for pattern, replacement in STYLE_FIXES:
         t = pattern.sub(replacement, t)
     return re.sub(r"\n{3,}", "\n\n", t).strip()
@@ -3667,6 +3977,7 @@ TOOL_LABELS = {
     "repo_edit": ("faylni tahrirlayapman", "path"),
     "env_get": ("env'ni tekshiryapman", "name"),
     "env_set": ("env'ga yozyapman", "name"),
+    "save_token": ("kalitni tekshirib ulayapman", "name"),
     "py_check": ("sintaksisni tekshiryapman", "path"),
     "gh_repos": ("GitHub repolarni ko'ryapman", None),
     "gh_create": ("GitHub repo yaratyapman", "name"),
@@ -3776,6 +4087,7 @@ def make_status(chat_id):
     threading.Thread(target=ticker, daemon=True).start()
 
     def close(success=None, error=None):
+        """Status xabarini yopadi va chatdan o'chiradi (javob yuborilgandan keyin)."""
         with lock:
             if state["closed"]:
                 return
@@ -3783,24 +4095,20 @@ def make_status(chat_id):
             stopped.set()
             if error:
                 state["error"] = str(error).replace("\n", " ").strip()[:240]
-            label = (
-                "⚠️ Xato yuz berdi" if success is False or (success is True and state["error"])
-                else "✅ Javob tayyor" if success is True
-                else "Jarayon tugadi"
-            )
-            state["label"] = label
-            elapsed = int(time.monotonic() - state["start"])
-            module_line = f"\n🧩 Modul: {state['module']}" if state["module"] else ""
-            step_line = f"\n🪜 {state['step']}" if state["step"] else ""
-            error_line = f"\n⚠️ Xato: {state['error']}" if state["error"] else ""
-            text = (
-                f"💭 Ish yakunlandi\n{label}{module_line}{step_line}{error_line}"
-                f"\n⏱ {elapsed}s"
-            )
         try:
-            bot.edit_message_text(text, chat_id, msg.message_id, parse_mode="")
-        except Exception as error:
-            print("status yakunlanmadi:", type(error).__name__, str(error)[:120], flush=True)
+            bot.delete_message(chat_id, msg.message_id)
+        except Exception as del_error:
+            text = str(del_error)
+            if "message to delete not found" not in text.lower():
+                print("status o'chirilmadi:", type(del_error).__name__, text[:120], flush=True)
+            try:
+                final = (
+                    ("⚠️ Xato: " + state["error"]) if state["error"]
+                    else ("✅ Javob tayyor" if success is True else "Jarayon tugadi")
+                )
+                bot.edit_message_text(final[:1000], chat_id, msg.message_id, parse_mode="")
+            except Exception:
+                pass
 
     return update, close
 
@@ -3921,28 +4229,58 @@ def cmd_model(message):
 def on_text(message):
     if not is_owner(message):
         return
-    user_text = (message.text or "").strip()
-    if not user_text:
+    raw_text = (message.text or "").strip()
+    if not raw_text:
         return
+
+    # Ega GitHub/Railway tokenini yuborsa — AI kutmasdan darhol tekshirib ulaymiz.
+    tokens, cleaned_text = extract_owner_tokens(raw_text)
+    history_user_text = redact_secrets(raw_text)
+    if tokens:
+        notes = []
+        for kind, value in tokens:
+            try:
+                notes.append(save_token(kind, value))
+            except Exception as error:
+                notes.append(f"Token ulash xatosi: {type(error).__name__}: {str(error)[:120]}")
+        token_note = "\n".join(str(note) for note in notes)
+        residue = re.sub(r"\s+", " ", cleaned_text.replace("[token yashirildi]", " ")).strip()
+        history_user_text = f"[token yuborildi: {', '.join(k for k, _ in tokens)}]"
+        if not residue:
+            add_history(message.chat.id, "user", history_user_text)
+            add_history(message.chat.id, "assistant", token_note)
+            safe_reply(message, token_note)
+            return
+        history_user_text = (history_user_text + " " + residue).strip()
+        user_text = token_note + "\n\n" + residue
+    else:
+        user_text = raw_text
 
     bot.send_chat_action(message.chat.id, "typing")
     update, close = make_status(message.chat.id)
 
     def process_ai():
+        err = None
         try:
             threading.Thread(target=compact_history, args=(message.chat.id,), daemon=True).start()
             answer = ask_ai(message.chat.id, message.from_user.id, user_text, status=update)
-            close(True)
-            add_history(message.chat.id, "user", user_text)
+            add_history(message.chat.id, "user", history_user_text)
             add_history(message.chat.id, "assistant", answer)
-            safe_reply(message, answer)
         except Exception as error:
             import traceback
             traceback.print_exc()
             err = f"{type(error).__name__}: {str(error)[:250]}"
             print("ai error:", err, flush=True)
-            close(False, err)
-            safe_reply(message, f"Xato: {err}")
+            answer = f"Xato: {err}"
+        try:
+            safe_reply(message, answer)
+        except Exception as error:
+            print("reply xatosi:", type(error).__name__, str(error)[:160], flush=True)
+        finally:
+            if err:
+                close(False, err)
+            else:
+                close(True)
 
     # AI ni alohida fonda ishga tushirish
     threading.Thread(target=process_ai, daemon=True).start()
@@ -3955,6 +4293,7 @@ def on_photo(message):
     caption = (message.caption or "").strip() or "Rasmda nima bor? Muhim joylarini qisqa ayt."
     bot.send_chat_action(message.chat.id, "typing")
     update, close = make_status(message.chat.id)
+    err = None
     try:
         data = download(message.photo[-1].file_id)
         b64 = base64.b64encode(data).decode()
@@ -3970,12 +4309,15 @@ def on_photo(message):
         err = f"{type(error).__name__}: {str(error)[:200]}"
         print("photo error:", err, flush=True)
         answer = f"Rasmni o'qiy olmadim: {err}"
-        close(False, err)
-    else:
-        close(True)
     add_history(message.chat.id, "user", f"[rasm] {caption}")
     add_history(message.chat.id, "assistant", answer)
-    safe_reply(message, answer)
+    try:
+        safe_reply(message, answer)
+    finally:
+        if err:
+            close(False, err)
+        else:
+            close(True)
 
 
 @bot.message_handler(content_types=["document"])
@@ -3986,6 +4328,7 @@ def on_document(message):
     caption = (message.caption or "").strip()
     bot.send_chat_action(message.chat.id, "typing")
     update, close = make_status(message.chat.id)
+    err = None
     try:
         data = download(doc.file_id)
         mime = doc.mime_type or ""
@@ -3999,15 +4342,25 @@ def on_document(message):
         else:
             text = doc_text(doc.file_name, mime, data)
             if text is None:
-                close()
                 bot.reply_to(
                     message,
                     "Bu turdagi faylni o'qiy olmayman. PDF, rasm, txt, md, csv, json yuboring.",
                 )
+                close()
                 return
+            doc_tokens, cleaned_doc = extract_owner_tokens(text)
+            token_note = ""
+            if doc_tokens:
+                notes = []
+                for kind, value in doc_tokens:
+                    try:
+                        notes.append(save_token(kind, value))
+                    except Exception as token_error:
+                        notes.append(f"Token ulash xatosi: {type(token_error).__name__}")
+                token_note = "\n".join(notes) + "\n\n"
             question = (
                 (caption + "\n\n" if caption else "")
-                + f"[Hujjat: {doc.file_name}]\n{text}"
+                + f"[Hujjat: {doc.file_name}]\n{token_note}{cleaned_doc}"
             )
             content = question
         answer = ask_ai(
@@ -4018,12 +4371,15 @@ def on_document(message):
         err = f"{type(error).__name__}: {str(error)[:200]}"
         print("doc error:", err, flush=True)
         answer = f"Faylni o'qiy olmadim: {err}"
-        close(False, err)
-    else:
-        close(True)
     add_history(message.chat.id, "user", f"[fayl] {doc.file_name} {caption}".strip())
     add_history(message.chat.id, "assistant", answer)
-    safe_reply(message, answer)
+    try:
+        safe_reply(message, answer)
+    finally:
+        if err:
+            close(False, err)
+        else:
+            close(True)
 
 
 @bot.message_handler(content_types=["voice", "audio"])
@@ -4039,6 +4395,8 @@ def on_voice(message):
         return
     bot.send_chat_action(message.chat.id, "typing")
     update, close = make_status(message.chat.id)
+    err = None
+    text = ""
     try:
         audio = message.voice or message.audio
         data = download(audio.file_id)
@@ -4048,20 +4406,23 @@ def on_voice(message):
         tr = oai_client.audio.transcriptions.create(model=TRANSCRIBE_MODEL, file=buf)
         text = (tr.text or "").strip()
         if not text:
-            close()
             bot.reply_to(message, "Ovozdan matn chiqmadi — qayta yuboring.")
+            close()
             return
         answer = ask_ai(message.chat.id, message.from_user.id, f"[ovoz] {text}", status=update)
     except Exception as error:
         err = f"{type(error).__name__}: {str(error)[:200]}"
         print("voice error:", err, flush=True)
-        close(False, err)
-        bot.reply_to(message, f"Ovozni o'qiy olmadim: {err}")
-        return
-    close(True)
+        answer = f"Ovozni o'qiy olmadim: {err}"
     add_history(message.chat.id, "user", f"[ovoz] {text}")
     add_history(message.chat.id, "assistant", answer)
-    safe_reply(message, answer)
+    try:
+        safe_reply(message, answer)
+    finally:
+        if err:
+            close(False, err)
+        else:
+            close(True)
 
 
 # ---------------------------------------------------------------- HTTP API
@@ -4177,6 +4538,8 @@ def run_api_server():
                     "single_service": bool(
                         (state_now.get("single_service") or {}).get("ok", True)
                     ),
+                    "github_connected": bool(GH_TOKEN),
+                    "railway_connected": bool(RW_TOKEN),
                 })
             if not self._allowed(q):
                 return self._json({"error": "forbidden"}, 403)
