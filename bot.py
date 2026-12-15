@@ -4005,7 +4005,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None, cancel_event=
                     repeats += 1
                 else:
                     last_sig, repeats = sig, 1
-                if tool_counts[tool_name] > (2 if tool_name == "deploy_watch" else 4):
+                if tool_counts[tool_name] > (2 if tool_name == "deploy_watch" else 6):
                     result = (
                         f"{tool_name} bu javobda yetarlicha ishlatildi — to'xta va "
                         "hozirgacha olingan natijalar asosida yakuniy javob yoz."
@@ -4025,6 +4025,16 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None, cancel_event=
                     result.startswith("Asbob xatosi:") or result.startswith("HTTP xato:")
                 ):
                     status("⚠️ " + result[:160])
+                try:
+                    safe_args = {
+                        k: v for k, v in args.items()
+                        if k not in ("content", "old", "new", "value", "token", "password")
+                    }
+                    arg_txt = redact_secrets(str(safe_args))[:180]
+                    res_txt = redact_secrets(" ".join(str(result).split()))[:220]
+                    print(f"TOOL_CALL {tool_name} {arg_txt} => {res_txt}", flush=True)
+                except Exception:
+                    pass
                 messages.append(
                     {"role": "tool", "tool_call_id": tc_id, "content": str(result)}
                 )
@@ -4070,8 +4080,9 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None, cancel_event=
                     "senga haqiqatan berilgan asboblar: "
                     + ", ".join(rel)
                     + ". «Asbob yo'q», «berilmagan», «tahrirlay olmayman», «kodni sen qo'yasan» "
-                    "deb yozish taqiqlanadi. Endi kerakli asbobni chaqirib vazifani bajar; "
-                    "faqat aniq to'siq bo'lsa uning sababini yoz."
+                    "deb yozish taqiqlanadi. Agar repo_search natija topmasa — repo parametriga "
+                    "boshqa repo nomini ber yoki gh_repos/repo_list bilan tekshir; topilgach "
+                    "repo_read/repo_edit/repo_write bilan bajar. Faqat aniq to'siq bo'lsa sababini yoz."
                 ),
             })
             continue
@@ -4107,7 +4118,25 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None, cancel_event=
         )
         if not getattr(r, "choices", None) or getattr(r.choices[0], "message", None) is None:
             raise RuntimeError("API bo'sh choices qaytardi")
-        return clean_answer(r.choices[0].message.content) or "Bajarolmadim — aniqroq yozib yuboring."
+        final_text = clean_answer(r.choices[0].message.content) or "Bajarolmadim — aniqroq yozib yuboring."
+        if claims_missing_tool(final_text, current_tool_names):
+            print("fallback false tool absence claim -> retry", flush=True)
+            messages.append({"role": "assistant", "content": final_text})
+            messages.append({
+                "role": "user",
+                "content": (
+                    "Oldingi javobda asbob yo'qligi/ishlamasligi aytilgan, lekin barcha asboblar "
+                    "senga berilgan va ishlatilgan. «Asbob yo'q», «berilmagan», «ishlamayapti» deb "
+                    "yozma. Hozirgacha olingan haqiqiy natijalar asosida bajarilgan ishni va aniq "
+                    "to'siq bo'lsa (masalan, fayl qaysi repo'da topilmadi) faqat shuni qisqa yoz."
+                ),
+            })
+            r2 = client_for(model).chat.completions.create(
+                model=model, messages=messages, **oai_compat(model, temperature=0.3)
+            )
+            if getattr(r2, "choices", None) and getattr(r2.choices[0], "message", None):
+                final_text = clean_answer(r2.choices[0].message.content) or final_text
+        return final_text
     except Exception as error:
         err = f"{type(error).__name__}: {str(error)[:250]}"
         print("fallback xatosi:", err, flush=True)
@@ -4150,8 +4179,12 @@ def claims_missing_tool(text, available_names):
         ):
             return True
     if len(names) >= 10 and re.search(
-        r"(asbob|vosita|tool)[^.\n]{0,60}(yo['‘`]?q|berilma|mavjud emas|yoq|ishlamay|ulanma)",
+        r"(asbob|vosita|tool)[^.\n]{0,60}(yo['‘`]?q|berilma|mavjud emas|yoq|ishlamay|ulanma|bo['‘`]?sh)",
         low,
+    ):
+        return True
+    if len(names) >= 10 and re.search(
+        r"(qidiruv natijalari[^.\n]{0,30}bo['‘`]?sh|asbob[^.\n]{0,30}ishlamay)", low
     ):
         return True
     if "repo_edit" in names and re.search(

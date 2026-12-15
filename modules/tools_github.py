@@ -4,8 +4,10 @@ Token: GH_TOKEN (env: GH_TOKEN, zaxira: ALTRA_GH_TOKEN). Repo: GH_REPO (env: ALT
 repo_edit/repo_write ichida compile() sintaksis himoyasi va avtomatik push bor.
 """
 import base64
+import io
 import os
 import re
+import zipfile
 
 import requests
 
@@ -18,8 +20,111 @@ GH_REPO = os.getenv("ALTRA_GH_REPO", "abdulhadiyabdullayev0-hash/altra-agent")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 
 
+def _norm_repo(repo=None):
+    r = (repo or GH_REPO or "").strip().strip("/")
+    if r and "/" not in r and "/" in GH_REPO:
+        r = GH_REPO.split("/", 1)[0] + "/" + r
+    return r
+
+
 def _gh_url(path="", repo=None):
-    return f"https://api.github.com/repos/{repo or GH_REPO}/contents/{(path or '').lstrip('/')}"
+    return f"https://api.github.com/repos/{_norm_repo(repo)}/contents/{(path or '').lstrip('/')}"
+
+
+def _recent_repos(limit=10):
+    if not GH_TOKEN:
+        return []
+    try:
+        r = requests.get(
+            "https://api.github.com/user/repos",
+            headers=_gh_headers(),
+            params={"per_page": limit, "sort": "updated", "affiliation": "owner,collaborator,organization_member"},
+            timeout=20,
+        )
+        if r.status_code != 200:
+            return []
+        return [x["full_name"] for x in r.json()][:limit]
+    except Exception:
+        return []
+
+
+def _resolve_repo_for_path(path, repo=None):
+    """repo berilmagan bo'lsa, fayl qaysi repo'da borligini topadi."""
+    if repo:
+        return _norm_repo(repo)
+    p = (path or "").strip("/")
+    if not p:
+        return _norm_repo()
+    seen = []
+    for full in [_norm_repo()] + _recent_repos():
+        if not full or full in seen:
+            continue
+        seen.append(full)
+        try:
+            r = requests.get(_gh_url(p, full), headers=_gh_headers(), timeout=15)
+            if r.status_code == 200:
+                return full
+        except Exception:
+            continue
+    return None
+
+
+_BINARY_EXT = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar",
+    ".whl", ".so", ".dll", ".exe", ".bin", ".pyc", ".pyo", ".class", ".jar", ".mp3",
+    ".mp4", ".wav", ".ogg", ".woff", ".woff2", ".ttf", ".otf", ".db", ".sqlite", ".lock",
+)
+
+
+def _zip_search(full_repo, q, max_hits=20):
+    """Butun repo'ni bitta zipball sifatida yuklab, barcha matn fayllaridan qidiradi."""
+    try:
+        r = requests.get(
+            f"https://api.github.com/repos/{full_repo}/zipball/HEAD",
+            headers=_gh_headers(),
+            timeout=40,
+            stream=True,
+        )
+        if r.status_code != 200:
+            return []
+        chunks, total = [], 0
+        for chunk in r.iter_content(65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > 20_000_000:
+                break
+            chunks.append(chunk)
+        zf = zipfile.ZipFile(io.BytesIO(b"".join(chunks)))
+        hits = []
+        for info in zf.infolist():
+            if info.is_dir() or info.file_size > 500_000:
+                continue
+            name = info.filename
+            rel = name.split("/", 1)[1] if "/" in name else name
+            low = rel.casefold()
+            if any(x in low for x in ("node_modules/", ".git/", "__pycache__/", ".venv/", "venv/", "/dist/", "/build/")):
+                continue
+            if low.endswith(_BINARY_EXT):
+                continue
+            try:
+                text = zf.read(info).decode("utf-8", "ignore")
+            except Exception:
+                continue
+            if "\x00" in text[:2000]:
+                continue
+            file_hits = 0
+            for i, line in enumerate(text.splitlines(), 1):
+                if q in line.casefold():
+                    hits.append(f"{full_repo}:{rel}:{i}: {line.strip()[:200]}")
+                    file_hits += 1
+                    if len(hits) >= max_hits:
+                        return hits
+                    if file_hits >= 3:
+                        break
+        return hits
+    except Exception:
+        return []
 
 
 def _gh_headers():
@@ -30,9 +135,15 @@ def repo_read(path, start=None, end=None, repo=None):
     """Faylni satr raqamlari bilan o'qish. start/end — 1 dan boshlanadigan satrlar."""
     if not GH_TOKEN:
         return "GitHub ulanmagan."
-    r = requests.get(_gh_url(path, repo), headers=_gh_headers(), timeout=30)
+    target = _norm_repo(repo)
+    r = requests.get(_gh_url(path, target), headers=_gh_headers(), timeout=30)
+    if r.status_code == 404 and not repo:
+        found = _resolve_repo_for_path(path)
+        if found:
+            target = found
+            r = requests.get(_gh_url(path, target), headers=_gh_headers(), timeout=30)
     if r.status_code == 404:
-        return f"Fayl topilmadi: {path}. repo_list bilan papkani ko'ring."
+        return f"Fayl topilmadi: {path} ({target}). repo_list bilan papkani ko'ring."
     if r.status_code != 200:
         return f"GitHub xatosi: {r.status_code}"
     data = r.json()
@@ -49,7 +160,7 @@ def repo_read(path, start=None, end=None, repo=None):
     except (TypeError, ValueError):
         a, b = 1, total
     chunk = "\n".join(f"{i:4d}| {lines[i-1]}" for i in range(a, b + 1))
-    head = f"[{path}: {a}-{b} / jami {total} satr]\n"
+    head = f"[{target}/{path}: {a}-{b} / jami {total} satr]\n"
     if len(chunk) > 14000:
         return head + chunk[:14000] + "\n... (qisqartirildi — start/end bilan bo'lib o'qing)"
     return head + chunk
@@ -78,45 +189,45 @@ def repo_list(path="", repo=None):
 
 
 def repo_search(query, repo=None):
-    """Repo fayllari ichidan matn qidirish (satr raqamlari bilan)."""
+    """Barcha repo fayllari ichidan matn qidirish (satr raqamlari bilan)."""
     if not GH_TOKEN:
         return "GitHub ulanmagan."
     q = (query or "").strip().lower()
     if not q:
         return "So'rov bo'sh."
-    r = requests.get(
-        f"https://api.github.com/repos/{repo or GH_REPO}/git/trees/HEAD?recursive=1",
-        headers=_gh_headers(),
-        timeout=30,
-    )
-    if r.status_code != 200:
-        return f"GitHub xatosi: {r.status_code}"
-    blobs = [
-        x for x in r.json().get("tree", [])
-        if x["type"] == "blob" and x.get("size", 0) < 300000
-    ]
-    out, hits = [], 0
-    for f in blobs[:40]:
-        fr = requests.get(
-            f"https://raw.githubusercontent.com/{repo or GH_REPO}/HEAD/{f['path']}",
-            timeout=30,
-        )
-        if fr.status_code != 200:
-            continue
-        for i, line in enumerate(fr.text.splitlines(), 1):
-            if q in line.lower():
-                out.append(f"{f['path']}:{i}: {line.strip()[:200]}")
-                hits += 1
-                break  # fayl bo'yicha birinchi moslik yetarli
-        if hits >= 15:
+    if repo:
+        targets = [_norm_repo(repo)]
+    else:
+        targets = [_norm_repo()]
+        targets += [x for x in _recent_repos() if x not in targets][:8]
+    searched = []
+    for full in targets:
+        searched.append(full)
+        hits = _zip_search(full, q)
+        if hits:
+            body = "\n".join(hits)
+            if len(searched) > 1:
+                body += f"\n(qidirilgan repo'lar: {', '.join(searched)})"
+            return body
+        if repo:
             break
-    return "\n".join(out) if out else f"Topilmadi: {query}"
+    return (
+        f"Topilmadi: {query} (qidirilgan: {', '.join(searched)}). "
+        "Agar boshqa repo bo'lsa — repo parametriga owner/name yoki repo nomini yozing; "
+        "repo'lar ro'yxati: gh_repos."
+    )
 
 
 def repo_write(path, content, message="update", replace_all=False, repo=None):
     if not GH_TOKEN:
         return "GitHub ulanmagan."
-    get = requests.get(_gh_url(path, repo), headers=_gh_headers(), timeout=30)
+    target = _norm_repo(repo)
+    get = requests.get(_gh_url(path, target), headers=_gh_headers(), timeout=30)
+    if get.status_code == 404 and not repo:
+        found = _resolve_repo_for_path(path)
+        if found:
+            target = found
+            get = requests.get(_gh_url(path, target), headers=_gh_headers(), timeout=30)
     sha = get.json().get("sha") if get.status_code == 200 else None
     if sha and not replace_all:
         try:
@@ -140,9 +251,9 @@ def repo_write(path, content, message="update", replace_all=False, repo=None):
     payload = {"message": message, "content": base64.b64encode(content.encode()).decode()}
     if sha:
         payload["sha"] = sha
-    r = requests.put(_gh_url(path, repo), headers=_gh_headers(), json=payload, timeout=60)
+    r = requests.put(_gh_url(path, target), headers=_gh_headers(), json=payload, timeout=60)
     if r.status_code in (200, 201):
-        return f"Yozildi: {path}"
+        return f"Yozildi: {target}/{path}"
     return f"Yozilmadi: {r.status_code} {r.text[:150]}"
 
 
@@ -155,9 +266,15 @@ def repo_edit(path, old, new, repo=None):
         return "Yo'l noto'g'ri."
     if not old:
         return "old matni bo'sh."
-    get = requests.get(_gh_url(path, repo), headers=_gh_headers(), timeout=30)
+    target = _norm_repo(repo)
+    get = requests.get(_gh_url(path, target), headers=_gh_headers(), timeout=30)
+    if get.status_code == 404 and not repo:
+        found = _resolve_repo_for_path(path)
+        if found:
+            target = found
+            get = requests.get(_gh_url(path, target), headers=_gh_headers(), timeout=30)
     if get.status_code != 200:
-        return f"Fayl topilmadi: {path} ({get.status_code})"
+        return f"Fayl topilmadi: {path} ({target}, {get.status_code})"
     data = get.json()
     try:
         text = base64.b64decode(data["content"]).decode("utf-8", "replace")
@@ -182,10 +299,10 @@ def repo_edit(path, old, new, repo=None):
         "content": base64.b64encode(updated.encode()).decode(),
         "sha": data["sha"],
     }
-    r = requests.put(_gh_url(path, repo), headers=_gh_headers(), json=payload, timeout=60)
+    r = requests.put(_gh_url(path, target), headers=_gh_headers(), json=payload, timeout=60)
     if r.status_code in (200, 201):
         sha = r.json().get("commit", {}).get("sha", "")
-        return f"O'zgartirildi: {path} (1 joy). Commit: {sha[:7]}. Push deploy qiladi."
+        return f"O'zgartirildi: {target}/{path} (1 joy). Commit: {sha[:7]}. Push deploy qiladi."
     return f"Yozilmadi: {r.status_code} {r.text[:150]}"
 
 
@@ -193,9 +310,15 @@ def py_check(path, repo=None):
     """Repo'dagi Python faylni sintaksisga tekshirish (bajarilmaydi)."""
     if not GH_TOKEN:
         return "GitHub ulanmagan."
-    r = requests.get(_gh_url(path or "", repo), headers=_gh_headers(), timeout=30)
+    target = _norm_repo(repo)
+    r = requests.get(_gh_url(path or "", target), headers=_gh_headers(), timeout=30)
+    if r.status_code == 404 and not repo:
+        found = _resolve_repo_for_path(path)
+        if found:
+            target = found
+            r = requests.get(_gh_url(path or "", target), headers=_gh_headers(), timeout=30)
     if r.status_code != 200:
-        return f"Fayl topilmadi: {path} ({r.status_code})"
+        return f"Fayl topilmadi: {path} ({target}, {r.status_code})"
     try:
         text = base64.b64decode(r.json()["content"]).decode("utf-8", "replace")
     except Exception as error:
