@@ -4935,8 +4935,14 @@ def _browser_exec(payload, timeout_sec=None):
     try:
         arg_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         pw_path = os.getenv("PLAYWRIGHT_BROWSERS_PATH") or "/opt/pw-browsers"
-        if not os.path.isdir(pw_path) and os.path.isdir("/root/.cache/ms-playwright"):
-            pw_path = "/root/.cache/ms-playwright"
+        if not os.path.isdir(pw_path):
+            for candidate in (
+                str(BROWSER_RUNNER.parent.parent / ".browsers"),
+                "/root/.cache/ms-playwright",
+            ):
+                if os.path.isdir(candidate):
+                    pw_path = candidate
+                    break
         env = {
             "PATH": os.getenv("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": str(DATA_DIR),
