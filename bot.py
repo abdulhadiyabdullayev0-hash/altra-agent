@@ -3443,6 +3443,12 @@ TOOL_MODULES = {
     "google": {"gmail_list", "gmail_send", "calendar_list", "calendar_add", "secret_save"},
     "skills": {"skill_list", "skill_read"},
     "core": {"recall", "web_search", "set_model", "background_task", "list_jobs"},
+    "all": {
+        tool["function"]["name"]
+        for tool in TOOLS
+        if isinstance(tool, dict) and isinstance(tool.get("function"), dict)
+        and tool["function"].get("name")
+    },
 }
 
 OPEN_KNOWLEDGE_PROMPT = """
@@ -3574,6 +3580,11 @@ def route_tools(user_text, history, model, active_modules=None):
             "gap key", "mana kalit", "kalitni saqla", "kalitni ol",
         ))
     )
+    meta_like = any(w in low_for_key for w in (
+        "asbob", "tool", "imkoniyat", "nima qila ol", "qanday ishlar", "sanab ber",
+    ))
+    if meta_like:
+        return list(TOOLS), ["all"]
     if callable(globals().get("mod_route_tools")):
         try:
             active = active_modules or []
