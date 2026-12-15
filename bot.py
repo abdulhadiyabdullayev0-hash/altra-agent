@@ -2121,7 +2121,33 @@ def deploy_history(limit=10, project_id=None, environment_id=None, service_id=No
     )
 
 
-def deploy_watch(wait=120, project_id=None, environment_id=None, service_id=None):
+_CURRENT_TURN = threading.local()
+_CHAT_TURN_GUARD = threading.Lock()
+_CHAT_TURN_LOCKS = {}
+_CHAT_TURN_EVENTS = {}
+
+
+def _is_turn_cancelled():
+    ev = getattr(_CURRENT_TURN, "cancel", None)
+    return bool(ev is not None and ev.is_set())
+
+
+def begin_chat_turn(chat_id):
+    """Yangi xabar kelganda eski turnni bekor qiladi va navbatni qaytaradi."""
+    with _CHAT_TURN_GUARD:
+        old = _CHAT_TURN_EVENTS.get(chat_id)
+        if old is not None:
+            old.set()
+        ev = threading.Event()
+        _CHAT_TURN_EVENTS[chat_id] = ev
+        lock = _CHAT_TURN_LOCKS.get(chat_id)
+        if lock is None:
+            lock = threading.Lock()
+            _CHAT_TURN_LOCKS[chat_id] = lock
+    return ev, lock
+
+
+def deploy_watch(wait=60, project_id=None, environment_id=None, service_id=None):
     """Deploy tugashini kutadi; xato bo'lsa oxirgi loglarni qaytaradi."""
     if not RW_TOKEN:
         return "Railway ulanmagan."
@@ -2130,11 +2156,16 @@ def deploy_watch(wait=120, project_id=None, environment_id=None, service_id=None
         return err
     pid, eid, sid = ids
     try:
-        deadline = time.time() + max(10, min(int(wait or 120), 300))
+        deadline = time.time() + max(10, min(int(wait or 60), 90))
     except (TypeError, ValueError):
-        deadline = time.time() + 120
+        deadline = time.time() + 60
+    turn_deadline = getattr(_CURRENT_TURN, "deadline", 0)
+    if turn_deadline:
+        deadline = min(deadline, turn_deadline)
     dep = {}
     while True:
+        if _is_turn_cancelled():
+            return "Deploy kutilmadi — yangi xabar keldi."
         j = _rw(
             "query($s:String!,$e:String!){serviceInstance(serviceId:$s,environmentId:$e)"
             "{latestDeployment{id status createdAt}}}",
@@ -2150,9 +2181,13 @@ def deploy_watch(wait=120, project_id=None, environment_id=None, service_id=None
         if time.time() >= deadline:
             return (
                 f"Deploy hali tugamadi: {dep.get('status')} "
-                f"({str(dep.get('id'))[:8]}). Keyinroq deploy_watch bilan qayta tekshir."
+                f"({str(dep.get('id'))[:8]}). Keyinroq deploy_status bilan tekshir; "
+                "hozir bu haqda qayta-qayta kutma."
             )
-        time.sleep(5)
+        for _ in range(5):
+            if _is_turn_cancelled():
+                return "Deploy kutilmadi — yangi xabar keldi."
+            time.sleep(1)
 
     text = f"Deploy: {dep.get('status')} · {str(dep.get('createdAt') or '')[:16]}"
     if dep.get("status") != DEPLOY_OK:
@@ -2711,12 +2746,12 @@ TOOLS = [
             "name": "deploy_watch",
             "description": (
                 "Deploy tugashini kutadi va natijani aytadi. Xato bo'lsa oxirgi loglarni ko'rsatadi. "
-                "Kod o'zgartirib push qilgandan keyin shu bilan tekshir."
+                "Kod o'zgartirib push qilgandan keyin shu bilan tekshir; qayta-qayta chaqirma."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "wait": {"type": "integer", "description": "kutish sekundi, 10-300"},
+                    "wait": {"type": "integer", "description": "kutish sekundi, 10-90 (standart 60)"},
                     "project_id": {"type": "string"},
                     "environment_id": {"type": "string"},
                     "service_id": {"type": "string"},
@@ -3738,7 +3773,10 @@ def route_tools(user_text, history, model, active_modules=None):
     return [tool for name in chosen for tool in TOOLS if tool["function"]["name"] == name], selected[:2]
 
 
-def ask_ai(chat_id, user_id, user_text, content=None, status=None):
+def ask_ai(chat_id, user_id, user_text, content=None, status=None, cancel_event=None):
+    _CURRENT_TURN.cancel = cancel_event
+    turn_started = time.monotonic()
+    _CURRENT_TURN.deadline = time.time() + 150
     system = system_prompt(user_id, user_text)
     system += ("\nTIRIK PERSONA: Abdulhadi bilan samimiy, tabiiy va tashabbuskor "
                "suhbatlash; o'z fikring, o'rinli hazil va vaziyatga mos javobing bo'lsin. "
@@ -3875,10 +3913,16 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
     used = set()
     revisions = 0
     leaks = 0
+    claim_retries = 0
+    tool_counts = {}
     last_sig = None
     repeats = 0
 
-    for step in range(25):
+    for step in range(12):
+        if cancel_event is not None and cancel_event.is_set():
+            return ""
+        if time.monotonic() - turn_started > 150:
+            break
         if status:
             status("🧭 Modul: " + module_label + " · Qadam " + str(step + 1) + "/25")
         resp = None
@@ -3950,15 +3994,24 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
                     args = {}
                 if not isinstance(args, dict):
                     args = {}
+                if cancel_event is not None and cancel_event.is_set():
+                    return ""
                 if status:
                     status(tool_label(tool_name, args))
                 used.add(tool_name)
+                tool_counts[tool_name] = tool_counts.get(tool_name, 0) + 1
                 sig = tool_name + "|" + str(raw_arguments)
                 if sig == last_sig:
                     repeats += 1
                 else:
                     last_sig, repeats = sig, 1
-                if repeats >= 3:
+                if tool_counts[tool_name] > (2 if tool_name == "deploy_watch" else 4):
+                    result = (
+                        f"{tool_name} bu javobda yetarlicha ishlatildi — to'xta va "
+                        "hozirgacha olingan natijalar asosida yakuniy javob yoz."
+                    )
+                    print("tool limiti:", tool_name, flush=True)
+                elif repeats >= 3:
                     result = (
                         "Bu so'rov allaqachon 3 marta takrorlandi va natija o'zgarmadi. "
                         "Uni yana chaqirma — boshqa yo'l tut yoki mavjud ma'lumot bilan javob yoz."
@@ -4000,6 +4053,28 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
             })
             continue
         answer = clean_answer(raw) or "..."
+        if claim_retries < 2 and claims_missing_tool(answer, current_tool_names):
+            claim_retries += 1
+            rel = [
+                n for n in (
+                    "repo_edit", "repo_read", "repo_search", "repo_write", "repo_list",
+                    "py_check", "send_voice", "secret_save", "run_command",
+                ) if n in current_tool_names
+            ]
+            print("false tool absence claim -> retry", claim_retries, flush=True)
+            messages.append({"role": "assistant", "content": answer})
+            messages.append({
+                "role": "user",
+                "content": (
+                    "DIQQAT: oldingi javobingda asbob yo'qligi aytilgan, lekin bu xato — "
+                    "senga haqiqatan berilgan asboblar: "
+                    + ", ".join(rel)
+                    + ". «Asbob yo'q», «berilmagan», «tahrirlay olmayman», «kodni sen qo'yasan» "
+                    "deb yozish taqiqlanadi. Endi kerakli asbobni chaqirib vazifani bajar; "
+                    "faqat aniq to'siq bo'lsa uning sababini yoz."
+                ),
+            })
+            continue
         # O'z-o'zini tekshirish: kod/deploy ishlarida va aniq faktli savollarda
         if revisions < 1 and not has_image and needs_verify(used, user_text):
             if status:
@@ -4059,6 +4134,36 @@ STYLE_FIXES = (
     (re.compile(r"(?i)\btasdiqlanmagan\b"), "tekshirilmagan"),
     (re.compile(r"(?i)\bkeyingi xabarda\b[\s,.:!—-]*"), ""),
 )
+
+
+def claims_missing_tool(text, available_names):
+    """Model o'zida bor asbobni «yo'q» deb da'vo qilyaptimi."""
+    low = str(text or "").casefold().replace("’", "'")
+    names = set(available_names or [])
+    for name in (
+        "repo_edit", "repo_read", "repo_search", "repo_write", "repo_list",
+        "py_check", "send_voice", "secret_save", "run_command",
+    ):
+        if name in names and re.search(
+            re.escape(name) + r"[^.\n]{0,80}(yo['‘`]?q|berilma|mavjud emas|yoq|ishlamay|ulanma)",
+            low,
+        ):
+            return True
+    if len(names) >= 10 and re.search(
+        r"(asbob|vosita|tool)[^.\n]{0,60}(yo['‘`]?q|berilma|mavjud emas|yoq|ishlamay|ulanma)",
+        low,
+    ):
+        return True
+    if "repo_edit" in names and re.search(
+        r"(tahrirlay olmayman|tahrir qila olmayman|o'zim tahrirlay olmayman)", low
+    ):
+        return True
+    if "repo_edit" in names and re.search(
+        r"(githubda|github'da|github orqali)[^.\n]{0,50}(qo['‘`]?yasan|qo['‘`]?y|qo['‘`]?shasan)",
+        low,
+    ):
+        return True
+    return False
 
 
 def has_tool_leak(text):
@@ -4616,29 +4721,41 @@ def on_text(message):
 
     bot.send_chat_action(message.chat.id, "typing")
     update, close = make_status(message.chat.id)
+    cancel_event, turn_lock = begin_chat_turn(message.chat.id)
 
     def process_ai():
-        err = None
-        try:
-            threading.Thread(target=compact_history, args=(message.chat.id,), daemon=True).start()
-            answer = ask_ai(message.chat.id, message.from_user.id, user_text, status=update)
-            add_history(message.chat.id, "user", history_user_text)
-            add_history(message.chat.id, "assistant", answer)
-        except Exception as error:
-            import traceback
-            traceback.print_exc()
-            err = f"{type(error).__name__}: {str(error)[:250]}"
-            print("ai error:", err, flush=True)
-            answer = f"Xato: {err}"
-        try:
-            safe_reply(message, answer)
-        except Exception as error:
-            print("reply xatosi:", type(error).__name__, str(error)[:160], flush=True)
-        finally:
-            if err:
-                close(False, err)
-            else:
-                close(True)
+        with turn_lock:
+            if cancel_event.is_set():
+                close(False, None)
+                return
+            err = None
+            try:
+                threading.Thread(target=compact_history, args=(message.chat.id,), daemon=True).start()
+                answer = ask_ai(
+                    message.chat.id, message.from_user.id, user_text,
+                    status=update, cancel_event=cancel_event,
+                )
+                if cancel_event.is_set():
+                    close(False, None)
+                    return
+                add_history(message.chat.id, "user", history_user_text)
+                add_history(message.chat.id, "assistant", answer)
+            except Exception as error:
+                import traceback
+                traceback.print_exc()
+                err = f"{type(error).__name__}: {str(error)[:250]}"
+                print("ai error:", err, flush=True)
+                answer = f"Xato: {err}"
+            try:
+                if not cancel_event.is_set():
+                    safe_reply(message, answer)
+            except Exception as error:
+                print("reply xatosi:", type(error).__name__, str(error)[:160], flush=True)
+            finally:
+                if err:
+                    close(False, err)
+                else:
+                    close(True)
 
     # AI ni alohida fonda ishga tushirish
     threading.Thread(target=process_ai, daemon=True).start()
