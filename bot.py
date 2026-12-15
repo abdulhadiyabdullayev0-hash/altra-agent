@@ -3570,7 +3570,9 @@ def _intent_modules(text):
 
 
 def route_tools(user_text, history, model, active_modules=None):
-    """Kalit so'z va kichik klassifikator bilan so'rovga mos asboblarni tanlaydi."""
+    """ALTRA — yagona egali shaxsiy agent: har so'rovda barcha asboblar beriladi."""
+    if os.getenv("ALTRA_DYNAMIC_TOOLS", "").strip() != "1":
+        return list(TOOLS), ["all"]
     intent_modules = _intent_modules(user_text)
     low_for_key = str(user_text or "").casefold()
     key_like = bool(
@@ -3779,7 +3781,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         selected_tools, modules = route_tools(user_text, messages[1:-1], model)
         selected_tools = selected_tools if isinstance(selected_tools, list) else []
         modules = modules if isinstance(modules, list) else []
-        if followup and state.get("task"):
+        if followup and state.get("task") and modules != ["all"]:
             modules = [m for m in state.get("modules", []) if m in TOOL_MODULES and m != "core"][:2]
             if modules:
                 names = set().union(*(TOOL_MODULES[m] for m in modules))
@@ -3798,7 +3800,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
             word in str(user_text).casefold()
             for word in ("fastfix", "railway", "rw_", "deploy", "github+railway")
         )
-        if force_dev_tools:
+        if force_dev_tools and modules != ["all"]:
             http_schema = next(
                 (tool for tool in TOOLS if isinstance(tool, dict)
                  and isinstance(tool.get("function"), dict)
@@ -3833,9 +3835,9 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
         if not selected_tools:
             raise ValueError("Router yaroqli asbob tanlamadi")
         module_label = "+".join(str(m) for m in modules) or "core"
-        if force_dev_tools:
+        if force_dev_tools and modules != ["all"]:
             module_label = "github+railway+http"
-        if "github" in module_label or "railway" in module_label:
+        if "github" in module_label or "railway" in module_label or module_label == "all":
             messages[0]["content"] += DEV_ENGINEER_PROMPT
         api_tools = selected_tools
         tool_names_sent = [
