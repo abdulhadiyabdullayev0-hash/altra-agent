@@ -5,6 +5,7 @@ Faqat egasiga javob beradi (OWNER_ID).
 """
 
 import base64
+import inspect
 import io
 import json
 import os
@@ -1815,23 +1816,6 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "http_request",
-            "description": "Istalgan URL'ga HTTP so'rov yuborish (GET, POST, PUT, DELETE). API va sahifalar bilan ishlash uchun.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string"},
-                    "method": {"type": "string", "description": "GET/POST/PUT/DELETE"},
-                    "headers": {"type": "object"},
-                    "body": {"type": "string"},
-                },
-                "required": ["url"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "cf_zones",
             "description": "Cloudflare'dagi domenlar (zonalar) ro'yxati.",
             "parameters": {"type": "object", "properties": {}},
@@ -2321,12 +2305,44 @@ def _s(value):
     return str(value).strip() if value is not None else ""
 
 
+def _call_module_tool(name, fn, args):
+    """Dict args ni modul funksiyasining keyword argumentlariga aylantirib chaqiradi."""
+    if not isinstance(args, dict):
+        return f"Asbob xatosi: {name} argumentlari obyekt bo'lishi kerak."
+    try:
+        params = inspect.signature(fn).parameters
+        accepts_kwargs = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        kwargs = args if accepts_kwargs else {k: v for k, v in args.items() if k in params}
+        return fn(**kwargs)
+    except Exception as error:
+        return f"Asbob xatosi: {name}: {type(error).__name__}: {str(error)[:200]}"
+
+
+def _dedupe_tools(tools):
+    """API bir xil nomli asbobni qabul qilmaydi — nom bo'yicha takrorlarni olib tashlaydi."""
+    seen, out = set(), []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            out.append(tool)
+            continue
+        fn = tool.get("function") if isinstance(tool.get("function"), dict) else {}
+        name = fn.get("name") or tool.get("name")
+        if name and name in seen:
+            continue
+        if name:
+            seen.add(name)
+        out.append(tool)
+    return out
+
+
 def run_tool(name, args, chat_id, user_id):
     # Modular maps cover tools absent from the legacy dispatcher.
     if name in RAILWAY_TOOLS:
-        return RAILWAY_TOOLS[name](args)
+        return _call_module_tool(name, RAILWAY_TOOLS[name], args)
     if name in GITHUB_TOOLS:
-        return GITHUB_TOOLS[name](args)
+        return _call_module_tool(name, GITHUB_TOOLS[name], args)
     if name == "web_search":
         try:
             limit = int(args.get("max_results") or 5)
@@ -3007,6 +3023,7 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
             module_label = "github+railway+http"
         if not selected_tools:
             raise ValueError("Router asbob tanlamadi")
+        selected_tools = _dedupe_tools(selected_tools)
         module_label = "+".join(modules) or "core"
         if force_dev_tools:
             module_label = "github+railway+http"
