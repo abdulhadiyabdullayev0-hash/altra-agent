@@ -1766,12 +1766,26 @@ def extract_owner_tokens(text):
     return found, cleaned
 
 
+_EXTRA_KEY_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{20,}(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
+    re.compile(r"AIza[0-9A-Za-z_-]{25,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])xai-[A-Za-z0-9]{20,}(?![A-Za-z0-9_])"),
+    re.compile(r"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{20,}(?![A-Za-z0-9_])"),
+)
+
+
 def redact_secrets(text):
     """Javob, xotira va historyga token qiymati tushmasligi uchun niqoblaydi."""
     value = str(text or "")
     for _, pattern in _TOKEN_PATTERNS:
         try:
             value = pattern.sub("[token yashirildi]", value)
+        except Exception:
+            pass
+    for pattern in _EXTRA_KEY_PATTERNS:
+        try:
+            value = pattern.sub("[kalit yashirildi]", value)
         except Exception:
             pass
     return value
@@ -3552,6 +3566,14 @@ def _intent_modules(text):
 def route_tools(user_text, history, model, active_modules=None):
     """Kalit so'z va kichik klassifikator bilan so'rovga mos asboblarni tanlaydi."""
     intent_modules = _intent_modules(user_text)
+    low_for_key = str(user_text or "").casefold()
+    key_like = bool(
+        any(p.search(str(user_text or "")) for p in _EXTRA_KEY_PATTERNS)
+        or any(w in low_for_key for w in (
+            "api key", "api kalit", "kalit yubor", "token yubor", "secret key",
+            "gap key", "mana kalit", "kalitni saqla", "kalitni ol",
+        ))
+    )
     if callable(globals().get("mod_route_tools")):
         try:
             active = active_modules or []
@@ -3565,6 +3587,10 @@ def route_tools(user_text, history, model, active_modules=None):
                 module_names = mod_route_tools(user_text, "")
                 if intent_modules:
                     module_names = list(dict.fromkeys(intent_modules + list(module_names or [])))
+                if key_like:
+                    module_names = ["github", "railway"] + [
+                        m for m in (module_names or []) if m not in ("github", "railway")
+                    ]
                 low_text = str(user_text or "").casefold()
                 # github+railway birga so'ralsa — ikkalasi ham majburiy.
                 if any(w in low_text for w in ("github", "railway", "deploy", "service", "servis", "env", "rw_", "token", "kalit", "secret", "ulan")):
@@ -3604,6 +3630,8 @@ def route_tools(user_text, history, model, active_modules=None):
     code_request = any(word in text for word in code_targets) or any(
         name in text for name in ("repo_list", "repo_search", "repo_read", "repo_edit", "repo_write")
     )
+    if key_like:
+        code_request = True
     # Oldingi xabarlar ham kod/GitHub/Railway haqida bo'lsa — sessiya "core"da qotib qolmaydi.
     history_text = " ".join(
         str(item.get("content") or "")[:600] for item in (history or [])[-4:]
@@ -4354,12 +4382,18 @@ def run_command_tool(command, timeout=30, cwd=None):
     return f"[exit {code}]\n{output}"
 
 
+_SECRET_NAME_DENY = {
+    "PATH", "HOME", "PWD", "OLDPWD", "SHELL", "USER", "LOGNAME", "LANG", "LC_ALL",
+    "PYTHONPATH", "PYTHONHOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "TMPDIR",
+}
+
+
 def secret_save(name, value):
-    """GOOGLE_*/GMAIL_* maxfiy qiymatini /data/.secrets/.env ga yozadi."""
+    """API kalitini /data/.secrets/.env ga xavfsiz yozadi va darhol kuchga kiritadi."""
     nm = str(name or "").strip().upper()
     val = str(value or "").strip()
-    if not re.fullmatch(r"(GOOGLE|GMAIL)_[A-Z0-9_]+", nm):
-        return "Faqat GOOGLE_* yoki GMAIL_* nomli kalitlarni saqlash mumkin."
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", nm) or nm in _SECRET_NAME_DENY:
+        return "Kalit nomi noto'g'ri: masalan GOOGLE_APP_PASSWORD, GROQ_API_KEY, OPENAI_API_KEY."
     if not val or len(val) > 4000 or "\n" in val or "\r" in val:
         return "Qiymat bo'sh yoki noto'g'ri."
     if nm in ("GOOGLE_APP_PASSWORD", "GMAIL_APP_PASSWORD"):

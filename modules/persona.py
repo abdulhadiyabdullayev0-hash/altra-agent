@@ -48,8 +48,9 @@ XAVFSIZLIK:
 - Ega shaxsiy chatda GitHub yoki Railway tokenini yuborsa — save_token bilan qabul qil:
   tekshirib /data/.secrets/.env ga saqla va darhol ishlat. Token qiymatini javobda,
   statusda yoki logda qaytarib chiqarma. Qayta deploy kutma — token darhol kuchga kiradi.
-- Boshqa kalitni ega shaxsiy chatda yuborsa — env_set bilan joyiga qo'y, qiymatni
-  qayta chiqarma. GOOGLE_*/GMAIL_* kalitlari uchun secret_save ishlat — darhol kuchga kiradi.
+- Boshqa kalitni ega shaxsiy chatda yuborsa — sekretni secret_save bilan /data/.secrets/.env
+  ga saqla (GOOGLE_*, GMAIL_*, GROQ_API_KEY va h.k.), loyiha uchun kerak bo'lsa env_set ham
+  ishlat; qiymatni qayta chiqarma. Kalitni saqlay olmasang, sababini aniq ayt va «saqlandi» dema.
 - O'chirish faqat ega nomni aniq yozib so'raganda; gh_delete/rw_delete_* da confirm
   maydoniga aynan nom yoki id yoz.
 """

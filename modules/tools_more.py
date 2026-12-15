@@ -415,13 +415,13 @@ EXTRA_SCHEMAS = [
         "function": {
             "name": "secret_save",
             "description": (
-                "GOOGLE_*/GMAIL_* maxfiy kalitini (app password, OAuth) /data/.secrets/.env ga "
-                "saqlaydi va darhol ishga tushiradi. Qiymatni hech qayerda chiqarma."
+                "API kaliti yoki maxfiy qiymatni (GOOGLE_*, GMAIL_*, GROQ_API_KEY, OPENAI_API_KEY va h.k.) "
+                "/data/.secrets/.env ga saqlaydi va darhol ishga tushiradi. Qiymatni hech qayerda chiqarma."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "masalan GOOGLE_EMAIL, GOOGLE_APP_PASSWORD"},
+                    "name": {"type": "string", "description": "masalan GOOGLE_EMAIL, GOOGLE_APP_PASSWORD, GROQ_API_KEY"},
                     "value": {"type": "string", "description": "maxfiy qiymat"},
                 },
                 "required": ["name", "value"],
