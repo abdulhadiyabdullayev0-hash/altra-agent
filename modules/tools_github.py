@@ -330,6 +330,30 @@ def set_menu_button(url, text="Ochish"):
     return f"Qo'yilmadi: {data.get('description') or r.status_code}"
 
 
+def gh_delete(repo, confirm=""):
+    """GitHub repo'ni butunlay o'chirish. confirm repo nomini aynan takrorlashi shart."""
+    if not GH_TOKEN:
+        return "GitHub ulanmagan."
+    repo = str(repo or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        return "Repo formati: owner/name."
+    if str(confirm or "").strip() != repo:
+        return f"Tasdiq kerak: confirm maydoniga aynan «{repo}» yozing."
+    try:
+        r = requests.delete(
+            f"https://api.github.com/repos/{repo}",
+            headers=_gh_headers(),
+            timeout=30,
+        )
+    except Exception as error:
+        return f"GitHub tarmoq xatosi: {type(error).__name__}"
+    if r.status_code == 204:
+        return f"O'chirildi: {repo}"
+    if r.status_code == 403:
+        return f"GitHub o'chirishga ruxsat bermadi (token delete_repo scope talab qiladi): {r.text[:150]}"
+    return f"O'chirilmadi: {r.status_code} {r.text[:180]}"
+
+
 GITHUB_TOOLS = {
     "repo_list": repo_list,
     "repo_search": repo_search,
@@ -339,6 +363,7 @@ GITHUB_TOOLS = {
     "py_check": py_check,
     "gh_repos": gh_repos,
     "gh_create": gh_create,
+    "gh_delete": gh_delete,
     "publish_site": publish_site,
     "set_menu_button": set_menu_button,
 }
@@ -458,6 +483,24 @@ GITHUB_SCHEMAS = [
                     "description": {"type": "string"},
                 },
                 "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gh_delete",
+            "description": (
+                "GitHub repo'ni butunlay o'chirish. Faqat ega repo nomini aniq yozib so'raganda "
+                "ishlat; confirm maydoniga aynan owner/name yoziladi."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string", "description": "owner/name"},
+                    "confirm": {"type": "string", "description": "repo nomini aynan takrorlang"},
+                },
+                "required": ["repo", "confirm"],
             },
         },
     },

@@ -186,9 +186,66 @@ def deploy_now(project_id=None, environment_id=None, service_id=None):
     return f"Deploy xatosi: {_rw_err(j)}"
 
 
+def rw_delete_service(project_id=None, environment_id=None, service_id=None, confirm=""):
+    """Railway servisini o'chirish. confirm service_id ni aynan takrorlashi shart."""
+    if not RW_TOKEN:
+        return "Railway ulanmagan."
+    ids, err = _dep_ids(project_id, environment_id, service_id)
+    if err:
+        return err
+    pid, eid, sid = ids
+    if str(confirm or "").strip() != sid:
+        return f"Tasdiq kerak: confirm maydoniga aynan service_id «{sid}» yozing."
+    try:
+        j = _rw(
+            "mutation($e:String!,$s:String!){serviceDelete(environmentId:$e,id:$s)}",
+            {"e": eid, "s": sid},
+        )
+    except Exception as error:
+        return f"Railway tarmoq xatosi: {type(error).__name__}"
+    if (j.get("data") or {}).get("serviceDelete") is True:
+        return f"Servis o'chirildi: {sid}"
+    return f"Servis o'chirilmadi: {_rw_err(j)}"
+
+
+def rw_delete_project(project_id, confirm=""):
+    """Railway loyihasini o'chirish. confirm loyiha id yoki nomini aynan takrorlaydi."""
+    if not RW_TOKEN:
+        return "Railway ulanmagan."
+    target = str(project_id or "").strip()
+    if not target:
+        return "project_id yoki loyiha nomi kerak."
+    try:
+        jp = _rw("query{projects{edges{node{id name}}}}")
+    except Exception as error:
+        return f"Railway tarmoq xatosi: {type(error).__name__}"
+    edges = (jp.get("data") or {}).get("projects", {}).get("edges") or []
+    node = next(
+        (e["node"] for e in edges if e["node"]["id"] == target or e["node"]["name"] == target),
+        None,
+    )
+    if not node:
+        return f"Loyiha topilmadi: {target}. rw_projects bilan ro'yxatni ko'ring."
+    pid = node["id"]
+    if str(confirm or "").strip() not in (pid, target):
+        return f"Tasdiq kerak: confirm maydoniga aynan «{pid}» yoki «{target}» yozing."
+    try:
+        j = _rw(
+            "mutation($id:String!){projectDelete(id:$id)}",
+            {"id": pid},
+        )
+    except Exception as error:
+        return f"Railway tarmoq xatosi: {type(error).__name__}"
+    if (j.get("data") or {}).get("projectDelete") is True:
+        return f"Loyiha o'chirildi: {node['name']} ({pid})"
+    return f"Loyiha o'chirilmadi: {_rw_err(j)}"
+
+
 RAILWAY_TOOLS = {
     "rw_projects": rw_projects,
     "rw_create_service": rw_create_service,
+    "rw_delete_service": rw_delete_service,
+    "rw_delete_project": rw_delete_project,
     "rw_set_vars": rw_set_vars,
     "env_set": env_set,
     "deploy_now": deploy_now,
@@ -198,6 +255,8 @@ RAILWAY_TOOLS = {
 RAILWAY_SCHEMAS = [
     {"type": "function", "function": {"name": "rw_projects", "description": "Railway loyihalari ro'yxati", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "rw_create_service", "description": "Railway loyihasida servis yaratish va GitHub repo ulash", "parameters": {"type": "object", "properties": {"project_id": {"type": "string"}, "name": {"type": "string"}, "repo": {"type": "string"}, "branch": {"type": "string"}, "environment_id": {"type": "string"}}, "required": ["name"]}}},
+    {"type": "function", "function": {"name": "rw_delete_service", "description": "Railway servisini o'chirish. Faqat ega aniq so'raganda; confirm ga service_id aynan yoziladi.", "parameters": {"type": "object", "properties": {"project_id": {"type": "string"}, "environment_id": {"type": "string"}, "service_id": {"type": "string"}, "confirm": {"type": "string"}}, "required": ["service_id", "confirm"]}}},
+    {"type": "function", "function": {"name": "rw_delete_project", "description": "Railway loyihasini o'chirish. Faqat ega loyiha nomini aniq yozib so'raganda; confirm ga nom yoki id aynan yoziladi.", "parameters": {"type": "object", "properties": {"project_id": {"type": "string", "description": "loyiha id yoki nomi"}, "confirm": {"type": "string"}}, "required": ["project_id", "confirm"]}}},
     {"type": "function", "function": {"name": "rw_set_vars", "description": "Service env o'zgaruvchilarini yozish", "parameters": {"type": "object", "properties": {"project_id": {"type": "string"}, "environment_id": {"type": "string"}, "service_id": {"type": "string"}, "variables": {"type": "object"}}, "required": ["project_id", "environment_id", "service_id", "variables"]}}},
     {"type": "function", "function": {"name": "env_set", "description": "Bitta env o'zgaruvchisini yozish", "parameters": {"type": "object", "properties": {"name": {"type": "string"}, "value": {"type": "string"}, "project_id": {"type": "string"}, "environment_id": {"type": "string"}, "service_id": {"type": "string"}}, "required": ["name", "value"]}}},
     {"type": "function", "function": {"name": "deploy_now", "description": "Railway servisini qayta deploy qilish", "parameters": {"type": "object", "properties": {"project_id": {"type": "string"}, "environment_id": {"type": "string"}, "service_id": {"type": "string"}}}}},
