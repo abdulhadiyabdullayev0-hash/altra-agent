@@ -3583,7 +3583,14 @@ def route_tools(user_text, history, model, active_modules=None):
     meta_like = any(w in low_for_key for w in (
         "asbob", "tool", "imkoniyat", "nima qila ol", "qanday ishlar", "sanab ber",
     ))
-    if meta_like:
+    confirm_text = low_for_key.strip().replace("’", "'")
+    confirm_like = bool(
+        re.match(
+            r"^(ha|xa|xo'p|xop|mayli|ok|okay|yubor|qil|davom(?:\s+et)?|bo'ladi|kelishdik|yes)\b",
+            confirm_text,
+        )
+    ) and len(confirm_text) <= 40
+    if meta_like or confirm_like:
         return list(TOOLS), ["all"]
     if callable(globals().get("mod_route_tools")):
         try:
@@ -3858,7 +3865,8 @@ def ask_ai(chat_id, user_id, user_text, content=None, status=None):
             for tool in api_tools if isinstance(tool, dict)
         ]
         messages[0]["content"] += (
-            "\nHOZIR MAVJUD ASBOBLAR: " + ", ".join(str(n) for n in current_tool_names[:30]) +
+            "\nHOZIR MAVJUD ASBOBLAR (" + str(len(current_tool_names)) + " ta): "
+            + ", ".join(str(n) for n in current_tool_names) +
             ". Bu asboblar senga haqiqatan berilgan — kerak bo'lsa chaqir. "
             "«Menda vositalar yo'q» deb aytish xato; javob berishdan oldin mos asbobni ishlat."
         )
