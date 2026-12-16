@@ -193,15 +193,36 @@ _load_secrets_env()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-MODEL = os.getenv("MODEL", "gpt-4o-mini")
-# deepseek-v4-pro rasmni ko'rmaydi — rasmlar flash'ga yuboriladi
-VISION_MODEL = os.getenv("VISION_MODEL", "deepseek-flash")
+MODEL = os.getenv("MODEL", "auto")
 BASE_URL = os.getenv("BASE_URL", "").strip()  # masalan https://api.deepseek.com
-# Ikkinchi provayder: OpenAI (gpt-* modellari). Kalit bo'lmasa — faqat DeepSeek.
+# Ikkinchi provayder: OpenAI (gpt-* modellari). Kalit bo'lmasa — faqat asosiy provayder.
 OAI_KEY = os.getenv("ALTRA_OPENAI_KEY", "")
 OAI_BASE = os.getenv("ALTRA_OPENAI_BASE", "https://api.openai.com/v1")
 TRANSCRIBE_MODEL = os.getenv("ALTRA_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
+
+# Provayder almashinuvi env orqali: API kaliti tugasa, faqat Railway o'zgaruvchilari
+# yangilanadi. Masalan Groq: BASE_URL=https://api.groq.com/openai/v1,
+# OPENAI_API_KEY=<groq kaliti>, ALTRA_MODEL_CHEAP=openai/gpt-oss-20b,
+# ALTRA_MODEL_STRONG=openai/gpt-oss-120b.
+_PRIMARY_ONLY = bool(BASE_URL) or not OAI_KEY
+CHEAP_MODEL = (
+    os.getenv("ALTRA_MODEL_CHEAP") or ("deepseek-flash" if _PRIMARY_ONLY else "gpt-6-luna")
+).strip()
+STRONG_MODEL = (
+    os.getenv("ALTRA_MODEL_STRONG") or ("deepseek-v4-pro" if _PRIMARY_ONLY else "gpt-6.1-terra")
+).strip()
+# deepseek-v4-pro rasmni ko'rmaydi — rasmlar arzon modelga yuboriladi
+VISION_MODEL = (
+    os.getenv("ALTRA_MODEL_VISION") or os.getenv("VISION_MODEL") or CHEAP_MODEL
+).strip()
+# Provayder rasmni ko'rmasa (masalan Groq gpt-oss) — ALTRA_VISION_DISABLED=1
+VISION_DISABLED = os.getenv("ALTRA_VISION_DISABLED", "").strip() == "1"
+# DeepSeek'gagina xos `thinking` parametri boshqa API'larda 400 beradi.
+IS_DEEPSEEK_API = "deepseek" in (BASE_URL or "api.deepseek.com").lower()
+REASONING_EFFORT = os.getenv("ALTRA_REASONING_EFFORT", "low").strip()
+# OpenAI zaxira provayderi faqat ochiq ruxsat berilganda ishlatiladi.
+OAI_FALLBACK = os.getenv("ALTRA_OPENAI_FALLBACK", "").strip() == "1"
 
 # Qo'llar: faqat o'z repo va o'z Railway loyihasi (boshqasiga ruxsat yo'q)
 GH_TOKEN = (
@@ -258,7 +279,10 @@ oai_client = OpenAI(api_key=OAI_KEY, base_url=OAI_BASE) if OAI_KEY else None
 
 
 def provider_of(model):
-    return "openai" if str(model).startswith("gpt-") else "deepseek"
+    """Model qaysi klientga tegishli: 'openai' (ikkinchi kalit) yoki 'primary'."""
+    if OAI_KEY and str(model).startswith("gpt-"):
+        return "openai"
+    return "primary"
 
 
 def client_for(model):
@@ -271,9 +295,12 @@ def client_for(model):
 
 def llm_kwargs(model):
     kwargs = {}
-    if provider_of(model) == "deepseek":
+    if provider_of(model) == "primary" and IS_DEEPSEEK_API:
         # DeepSeek: fikrlash rejimi o'chirilgan — tezroq va arzonroq
         kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+    elif "gpt-oss" in str(model) and REASONING_EFFORT:
+        # gpt-oss: fikrlash hajmi javob tezligini belgilaydi
+        kwargs["reasoning_effort"] = REASONING_EFFORT
     return kwargs
 
 
@@ -541,7 +568,7 @@ def compact_history(chat_id, keep=24):
             + "Suhbat:\n"
             + chunk
         )
-        cheap = "gpt-6-luna" if oai_client else "deepseek-flash"
+        cheap = CHEAP_MODEL
         resp = client_for(cheap).chat.completions.create(
             model=cheap,
             messages=[{"role": "user", "content": prompt}],
@@ -568,19 +595,26 @@ def compact_history(chat_id, keep=24):
 # ---------------------------------------------------------------- model tanlash
 MODEL_ALIASES = {
     "auto": "auto",
-    "flash": "deepseek-flash",
-    "pro": "deepseek-v4-pro",
-    "deepseek-flash": "deepseek-flash",
-    "deepseek-v4-pro": "deepseek-v4-pro",
-    "luna": "gpt-6-luna",
-    "gpt-6-luna": "gpt-6-luna",
-    "terra": "gpt-6.1-terra",
-    "gpt-6.1-terra": "gpt-6.1-terra",
+    "flash": CHEAP_MODEL,
+    "pro": STRONG_MODEL,
+    "cheap": CHEAP_MODEL,
+    "strong": STRONG_MODEL,
 }
+# Eski nomlar ham ishlashda davom etsin (provayder almashganda yangi modelga bog'lanadi).
+for _alias, _target in (
+    (CHEAP_MODEL, CHEAP_MODEL),
+    (STRONG_MODEL, STRONG_MODEL),
+    ("deepseek-flash", CHEAP_MODEL),
+    ("deepseek-v4-pro", STRONG_MODEL),
+    ("gpt-6-luna", CHEAP_MODEL),
+    ("gpt-6.1-terra", STRONG_MODEL),
+    ("luna", CHEAP_MODEL),
+    ("terra", STRONG_MODEL),
+):
+    MODEL_ALIASES.setdefault(_alias, _target)
 MODEL_HELP = (
-    "Modellar: `auto` (vazifaga qarab o'zi tanlaydi), `flash` (DeepSeek, arzon), "
-    "`pro` (DeepSeek, kuchli), `luna` (GPT-6, eng arzon), `terra` (GPT, kuchliroq). "
-    "Masalan: /model auto"
+    "Modellar: `auto` (vazifaga qarab o'zi tanlaydi), `flash` (tez va arzon), "
+    "`pro` (kuchli). Masalan: /model auto"
 )
 CODE_WORDS = (
     "kod", "code", "deploy", "railway", "github", "repo", "commit", "xato", "error",
@@ -591,26 +625,20 @@ STRONG_WORDS = ("luna", "flash", "pro", "terra", "deepseek")
 
 
 def cheap_model():
-    return "gpt-6-luna" if oai_client else "deepseek-flash"
+    return CHEAP_MODEL
 
 
 def strong_model():
-    return "gpt-6.1-terra" if oai_client else "deepseek-v4-pro"
+    return STRONG_MODEL
 
 
 def fallback_model(model):
-    """Provayder yiqilsa — ikkinchisiga o'tish uchun."""
-    other = {
-        "gpt-6-luna": "deepseek-flash",
-        "gpt-6.1-terra": "deepseek-v4-pro",
-        "deepseek-flash": "gpt-6-luna",
-        "deepseek-v4-pro": "gpt-6.1-terra",
-    }.get(model)
-    if not other:
+    """Asosiy provayder yiqilsa — ALTRA_OPENAI_FALLBACK=1 bo'lsa OpenAI'ga o'tadi."""
+    if not oai_client or not OAI_FALLBACK or provider_of(model) == "openai":
         return None
-    if provider_of(other) == "openai" and not oai_client:
-        return None
-    return other
+    if model in (STRONG_MODEL, "deepseek-v4-pro"):
+        return "gpt-6.1-terra"
+    return "gpt-6-luna"
 
 
 def pick_model(chat_id, user_text, has_image=False):
@@ -619,7 +647,7 @@ def pick_model(chat_id, user_text, has_image=False):
     if has_image:
         if provider_of(chosen) == "openai":
             return chosen
-        return "gpt-6-luna" if oai_client else VISION_MODEL
+        return VISION_MODEL
     if chosen != "auto":
         return chosen
     text = (user_text or "").lower()
@@ -5358,6 +5386,9 @@ def on_photo(message):
     if not is_owner(message):
         return
     caption = (message.caption or "").strip() or "Rasmda nima bor? Muhim joylarini qisqa ayt."
+    if VISION_DISABLED:
+        bot.reply_to(message, "Hozirgi model rasmni ko'rmaydi. Rasmni matnga aylantirib yuboring.")
+        return
     bot.send_chat_action(message.chat.id, "typing")
     update, close = make_status(message.chat.id)
     err = None
@@ -5399,6 +5430,10 @@ def on_document(message):
     try:
         data = download(doc.file_id)
         mime = doc.mime_type or ""
+        if mime.startswith("image/") and VISION_DISABLED:
+            bot.reply_to(message, "Hozirgi model rasmni ko'rmaydi. Rasmni matnga aylantirib yuboring.")
+            close()
+            return
         if mime.startswith("image/"):
             b64 = base64.b64encode(data).decode()
             content = [
@@ -5984,6 +6019,11 @@ if __name__ == "__main__":
     print(
         f"ALTRA ishga tushdi. Owner: {OWNER_ID}. Model: {MODEL}. "
         f"Data: {DATA_DIR}. OpenAI kaliti: {'bor' if oai_client else 'yo`q'}",
+        flush=True,
+    )
+    print(
+        f"LLM: base={BASE_URL or 'default'} cheap={CHEAP_MODEL} strong={STRONG_MODEL} "
+        f"vision={'-' if VISION_DISABLED else VISION_MODEL}",
         flush=True,
     )
     while not ensure_single_service_before_polling():
