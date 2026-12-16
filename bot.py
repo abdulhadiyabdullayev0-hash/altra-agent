@@ -309,6 +309,9 @@ def oai_compat(model, **kwargs):
     max_completion_tokens, temperature yo'q."""
     if provider_of(model) != "openai":
         kwargs.update(llm_kwargs(model))
+        if "gpt-oss" in str(model) and "max_tokens" in kwargs:
+            # Fikrlash tokenlari byudjetga kiradi — kesilib qolmasin.
+            kwargs["max_completion_tokens"] = kwargs.pop("max_tokens") + 200
         return kwargs
     kwargs.pop("temperature", None)
     kwargs["reasoning_effort"] = "none"
